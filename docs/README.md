@@ -16,6 +16,7 @@ Device build flags and dependencies are in [platformio.sample.ini](../platformio
 | [BLE keyboard host](ble-keyboard-host.md) | Enabling and using BLE HID input |
 | [Haptic feedback](haptics.md) | Consumer-triggered vibration, PWM intensity and asynchronous patterns |
 | [Adding touch](adding-a-touch-controller.md) | Every place to register a new touch device or controller |
+| [Device simulator](simulator.md) | Running firmware on the host or emulating a device image, CLI control, screen capture |
 | [Testing](testing.md) | Local host regression suites and validation limits |
 
 ## Board support
