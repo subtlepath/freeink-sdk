@@ -291,6 +291,12 @@ class InputManager {
   // swipes so gestures that complete during e-paper refreshes are not lost.
   bool popSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd);
 
+  // Pop the next capacitive home-key event: `held` false for a tap (the
+  // wasHomeKeyTapped() edge), true for a hold (wasHomeKeyLongPressed()). Under
+  // async polling those flags last one task tick, so an app thread that reads
+  // them directly can miss a tap or see it twice; drain this queue instead.
+  bool popHomeKey(bool& held);
+
   // Pop a queued 2-4 contact translation, in the same normalized panel-native
   // coordinate frame as wasMultiTouchSwipe(). It has a dedicated queue so
   // existing popSwipe() consumers never receive multi-touch gestures. The
@@ -333,6 +339,7 @@ class InputManager {
   QueueHandle_t _asyncQueue = nullptr;
   QueueHandle_t _asyncTapQueue = nullptr;
   QueueHandle_t _asyncSwipeQueue = nullptr;
+  QueueHandle_t _asyncHomeKeyQueue = nullptr;
   struct QueuedMultiTouchSwipe {
     uint16_t startX;
     uint16_t startY;

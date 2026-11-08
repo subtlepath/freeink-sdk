@@ -337,6 +337,7 @@ void InputManager::beginAsync(const uint8_t taskPriority, const uint32_t pollMs,
   if (!_asyncQueue) return;
   _asyncTapQueue = xQueueCreate(queueLen, sizeof(float) * 2);
   _asyncSwipeQueue = xQueueCreate(queueLen, sizeof(float) * 4);
+  _asyncHomeKeyQueue = xQueueCreate(queueLen, sizeof(bool));
   _asyncMultiTouchSwipeQueue = xQueueCreate(queueLen, sizeof(QueuedMultiTouchSwipe));
   _asyncMultiTouchRotationQueue = xQueueCreate(queueLen, sizeof(QueuedMultiTouchRotation));
   _asyncMultiTouchPinchQueue = xQueueCreate(queueLen, sizeof(QueuedMultiTouchPinch));
@@ -359,6 +360,10 @@ void InputManager::asyncPoll() {
     float swipe[4];
     if (_asyncSwipeQueue && wasSwipe(swipe[0], swipe[1], swipe[2], swipe[3])) {
       xQueueSend(_asyncSwipeQueue, swipe, 0);
+    }
+    if (_asyncHomeKeyQueue && (touchHomeKeyTapEvent || touchHomeKeyLongEvent)) {
+      const bool held = touchHomeKeyLongEvent;
+      xQueueSend(_asyncHomeKeyQueue, &held, 0);
     }
     if (_asyncMultiTouchSwipeQueue && multiTouchSwipeEvent && !touchSuppressed) {
       const QueuedMultiTouchSwipe multiTouchSwipe = {multiTouchSwipeStartX,       multiTouchSwipeStartY,
@@ -392,6 +397,11 @@ bool InputManager::popTouchTap(float& nx, float& ny) {
   nx = tap[0];
   ny = tap[1];
   return true;
+}
+
+bool InputManager::popHomeKey(bool& held) {
+  if (!_asyncHomeKeyQueue) return false;
+  return xQueueReceive(_asyncHomeKeyQueue, &held, 0) == pdTRUE;
 }
 
 bool InputManager::popSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd) {
