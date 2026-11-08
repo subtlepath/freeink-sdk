@@ -338,6 +338,7 @@ void InputManager::beginAsync(const uint8_t taskPriority, const uint32_t pollMs,
   _asyncTapQueue = xQueueCreate(queueLen, sizeof(float) * 2);
   _asyncSwipeQueue = xQueueCreate(queueLen, sizeof(float) * 4);
   _asyncHomeKeyQueue = xQueueCreate(queueLen, sizeof(bool));
+  _asyncPowerEdgeQueue = xQueueCreate(16, sizeof(QueuedPowerEdge));
   _asyncMultiTouchSwipeQueue = xQueueCreate(queueLen, sizeof(QueuedMultiTouchSwipe));
   _asyncMultiTouchRotationQueue = xQueueCreate(queueLen, sizeof(QueuedMultiTouchRotation));
   _asyncMultiTouchPinchQueue = xQueueCreate(queueLen, sizeof(QueuedMultiTouchPinch));
@@ -352,6 +353,19 @@ void InputManager::asyncPoll() {
     update();
     for (const uint8_t b : kButtons) {
       if (wasPressed(b)) xQueueSend(_asyncQueue, &b, 0);
+    }
+    if (_asyncPowerEdgeQueue && (wasPressed(BTN_POWER) || wasReleased(BTN_POWER))) {
+      const uint32_t now = millis();
+      // (a press and its release can land in one debounced update only if the task was starved;
+      // the press goes first, so they still read as a click)
+      if (wasPressed(BTN_POWER)) {
+        const QueuedPowerEdge edge{true, now};
+        xQueueSend(_asyncPowerEdgeQueue, &edge, 0);
+      }
+      if (wasReleased(BTN_POWER)) {
+        const QueuedPowerEdge edge{false, now};
+        xQueueSend(_asyncPowerEdgeQueue, &edge, 0);
+      }
     }
     float tap[2];
     if (_asyncTapQueue && wasTouchTap(tap[0], tap[1])) {
@@ -396,6 +410,15 @@ bool InputManager::popTouchTap(float& nx, float& ny) {
   if (xQueueReceive(_asyncTapQueue, tap, 0) != pdTRUE) return false;
   nx = tap[0];
   ny = tap[1];
+  return true;
+}
+
+bool InputManager::popPowerEdge(bool& pressed, uint32_t& ms) {
+  if (!_asyncPowerEdgeQueue) return false;
+  QueuedPowerEdge edge;
+  if (xQueueReceive(_asyncPowerEdgeQueue, &edge, 0) != pdTRUE) return false;
+  pressed = edge.pressed;
+  ms = edge.ms;
   return true;
 }
 

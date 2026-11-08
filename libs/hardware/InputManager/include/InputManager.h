@@ -297,6 +297,12 @@ class InputManager {
   // them directly can miss a tap or see it twice; drain this queue instead.
   bool popHomeKey(bool& held);
 
+  // Pop the next edge of the power button: `pressed` true going down, false coming up, `ms` the
+  // millis() the input task saw it. popPress() says only that a press happened; an app that tells
+  // a click from a hold needs the release and the times, and a refresh that blocks its loop must
+  // not stretch them. Returns false when no edge is pending.
+  bool popPowerEdge(bool& pressed, uint32_t& ms);
+
   // Pop a queued 2-4 contact translation, in the same normalized panel-native
   // coordinate frame as wasMultiTouchSwipe(). It has a dedicated queue so
   // existing popSwipe() consumers never receive multi-touch gestures. The
@@ -340,6 +346,11 @@ class InputManager {
   QueueHandle_t _asyncTapQueue = nullptr;
   QueueHandle_t _asyncSwipeQueue = nullptr;
   QueueHandle_t _asyncHomeKeyQueue = nullptr;
+  QueueHandle_t _asyncPowerEdgeQueue = nullptr;
+  struct QueuedPowerEdge {
+    bool pressed;
+    uint32_t ms;
+  };
   struct QueuedMultiTouchSwipe {
     uint16_t startX;
     uint16_t startY;
