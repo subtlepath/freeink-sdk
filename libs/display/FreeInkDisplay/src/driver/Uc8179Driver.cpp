@@ -257,6 +257,10 @@ void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, 
   displayFinish(bus, fb);
 }
 
+void Uc8179Driver::displayFastClean(EpdBus& bus, const uint8_t* fb, const uint8_t* prev) {
+  display(bus, fb, prev, RefreshMode::FastClean, /*turnOff=*/false);
+}
+
 void Uc8179Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff) {
   if (!fb) return;
   const bool pending = transitionGrayscaleBaseStart(bus, fb);
@@ -398,10 +402,10 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
-  // Full and Half use the clearing OTP GC waveform; only an explicit Fast
-  // request may use the differential DU partial (PTIN/PTOUT). Half additionally
-  // forces every pixel into a transition cell by loading DTM1 with the target's
-  // complement. This matters for AA cleanup: a white target paired with a white
+  // Half and FastClean force every pixel into a transition cell by loading
+  // DTM1 with the target's complement. Half uses the clearing GC waveform,
+  // while FastClean can use the faster DU waveform on a running B/W panel.
+  // This matters for AA cleanup: a white target paired with a white
   // OLD plane selects WW and can look clean while leaving old text charge parked
   // underneath; gray exposes that latent charge later.
   //
@@ -413,8 +417,8 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // just-displayed frame in displayFinish; a full refresh reseeds it to white.)
   // Half is the explicit strong scrub. Post-AA Fast paints are intercepted by
   // display() and use stock's non-flashing XTF_PRE_BW_MID transition instead.
-  const bool scrub = (mode == RefreshMode::Half);
-  const bool fast = (mode == RefreshMode::Fast) && !scrub && !_needFullClear && _oldPlaneValid;
+  const bool scrub = mode == RefreshMode::Half || mode == RefreshMode::FastClean;
+  const bool fast = (mode == RefreshMode::Fast || mode == RefreshMode::FastClean) && !_needFullClear && _oldPlaneValid;
 
   if (paintDestination) {
     streamPlane(bus, CMD_DTM1, fb, true);
@@ -426,15 +430,11 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
 
   // NEW plane (0x13) = new frame.
   streamPlane(bus, CMD_DTM2, fb);
-  if (!fast) {
-    if (scrub) {
-      // Charge scrub: target white is driven through BW and target black through
-      // WB. No WW/BB pixel is allowed to idle with charge from an older AA page.
-      streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
-    } else {
-      // Full/forced-first flash retains the known absolute-from-white behavior.
-      bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
-    }
+  if (scrub) {
+    streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
+  } else if (!fast) {
+    // Full/forced-first flash retains the known absolute-from-white behavior.
+    bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
   }
   // (Ordinary Fast: OLD still holds the previous frame from displayFinish.)
   // A completed ordinary refresh supersedes any pending post-AA transition.

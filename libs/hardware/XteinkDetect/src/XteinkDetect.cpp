@@ -700,7 +700,15 @@ X3DisplayVerdict detectX3DisplayController(uint8_t verBytes[5], uint8_t* flg) {
   // default. Use the known X3 pins and protocol, independent of ACTIVE.
   const auto& d = BoardConfig::XTEINK_X3.display;
   const EpdProbePins p{d.sclk, d.mosi, d.cs, d.dc, d.rst, d.busy};
-  const DisplayControllerVerdict v = probeX3DisplayController(p, verBytes, flg);
+  auto v = probeX3DisplayController(p, verBytes, flg);
+  if (v == DisplayControllerVerdict::Inconclusive ||
+      (v == DisplayControllerVerdict::PrimaryAssumed && g_probeDiag.busyTimedOut)) {
+    if (Serial) {
+      Serial.printf("[%lu] [XTDET] X3 retry after VER=%02X %02X %02X BUSY-timeout=%u\n", millis(),
+                    g_probeDiag.ver[0], g_probeDiag.ver[1], g_probeDiag.ver[2], g_probeDiag.busyTimedOut);
+    }
+    v = probeX3DisplayController(p, verBytes, flg);
+  }
   switch (v) {
     case DisplayControllerVerdict::Uc81xxConfirmed: return X3DisplayVerdict::Uc8279Confirmed;
     case DisplayControllerVerdict::PrimaryAssumed: return X3DisplayVerdict::Uc8253Assumed;

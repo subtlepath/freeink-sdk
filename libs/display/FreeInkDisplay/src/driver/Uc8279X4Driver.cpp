@@ -328,6 +328,10 @@ void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   displayFinish(bus, fb);
 }
 
+void Uc8279X4Driver::displayFastClean(EpdBus& bus, const uint8_t* fb, const uint8_t* prev) {
+  display(bus, fb, prev, RefreshMode::FastClean, /*turnOff=*/false);
+}
+
 void Uc8279X4Driver::streamPlane(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, bool invert) {
   uint8_t row[128];
   const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
@@ -416,20 +420,17 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
-  // Same differential model as the UC8179 sibling: only an EXPLICIT Fast request
-  // uses the PTIN/PTOUT DU partial (OLD plane = previous displayed frame). Full
-  // AND Half both run the clearing OTP GC waveform — but they seed the OLD plane
-  // DIFFERENTLY (this is the load-bearing distinction, copied from UC8179):
+  // Full and Half use the clearing GC waveform. Fast and FastClean can use DU
+  // once the B/W baseline is valid. The modes seed the OLD plane differently:
   //   * Half = charge SCRUB: OLD = complement of the target, so EVERY pixel
   //     (including white background) is forced through a transition cell and no
   //     WW/BB pixel idles with stale AA charge. A white-seed GC only redraws
   //     black-target pixels and leaves background ghost parked in WW — that was
   //     the residual ghosting seen after fix9's white-seed Half.
   //   * Full = absolute-from-white seed (the known clean full flash).
-  // Half is CrossPoint's periodic ghost-cleanup (every getRefreshFrequency()
-  // pages) AND the manual force-refresh; it MUST scrub, exactly like UC8179.
-  const bool scrub = (mode == RefreshMode::Half);
-  const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
+  //   * FastClean = same complement as Half, using DU when ready.
+  const bool scrub = mode == RefreshMode::Half || mode == RefreshMode::FastClean;
+  const bool fast = (mode == RefreshMode::Fast || mode == RefreshMode::FastClean) && !_needFullClear && _oldPlaneValid;
 
   if (paintDestination) {
     streamPlane(bus, CMD_DTM1, fb, true);
@@ -440,19 +441,11 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   }
 
   streamPlane(bus, CMD_DTM2, fb);
-  if (!fast) {
-    if (scrub) {
-      // Half scrub: OLD = ~target -> every pixel transitions, purging idle charge.
-      streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
-    } else {
-      // Full flash: seed the OLD plane white across the whole 600-gate scan for
-      // the absolute GC-from-white waveform.
-      bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
-    }
-  } else if (_redriveAfterGray) {
-    // Re-drive every pixel once after grayscale so the B/W transition scrubs
-    // residual edge charge before restoring the ordinary differential baseline.
+  if (scrub || (fast && _redriveAfterGray)) {
     streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
+  } else if (!fast) {
+    // Full flash: seed the OLD plane white for the absolute GC-from-white waveform.
+    bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
   }
   // Consumed: the white-seed (!fast) or the re-drive above already scrubbed any
   // post-AA gray residue for this frame.

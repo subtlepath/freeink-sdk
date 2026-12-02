@@ -47,8 +47,11 @@ class EpdBus {
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
   unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
+  unsigned resets=0, oldPlaneWrites=0, targetPaints=0;
+  bool failRefresh=false;
+  uint8_t cdi=0;
   void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
-  void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
+  void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); if(c == 0x50) cdi=a; data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
     if(n == 42 || n == 49) {
@@ -59,13 +62,24 @@ public:
   }
   void cmdData(uint8_t c, const uint8_t* p, size_t n) { cmd(c); data(p,n); }
   void sendPlaneFlipped(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
+    if(c == 0x10) ++oldPlaneWrites;
     (c == 0x10 ? oldPlane : newPlane).assign(p,p+size_t(h)*wb);
   }
   void fillPlane(uint8_t c, uint8_t v, uint16_t h, uint16_t wb) {
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
-  void reset(int) {}
-  void waitBusy(const char* tag) { if (!std::strcmp(tag, " X3_DRF")) ++pollingRefreshWaits; }
+  void reset(int) { ++resets; }
+  bool waitBusy(const char* tag, bool = true) {
+    if (!std::strcmp(tag, " X3_BW_TARGET_DRF")) ++targetPaints;
+    if (!std::strcmp(tag, " X3_DRF")) {
+      ++pollingRefreshWaits;
+      if (failRefresh) {
+        failRefresh = false;
+        return false;
+      }
+    }
+    return true;
+  }
   void waitRefreshComplete(const char*) { ++interruptWaits; }
   struct Pins { int8_t busy=0; };
   Pins pins() const { return {}; }
@@ -96,9 +110,17 @@ int main() {
  assert(bus.refreshes == 5 && bus.pollingRefreshWaits == 5);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
  assert(bus.refreshes == 6 && bus.pollingRefreshWaits == 6 && bus.interruptWaits == 0);
+ const auto& config = freeink::uc8253X3DefaultConfig();
+ assert(bus.cdi == 0xA9);
+ assert(bus.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
  assert(bus.powerOns == 1);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
+ assert(bus.cdi == 0x29);
+ assert(bus.lastBank == std::vector<uint8_t>(config.fast.vcom, config.fast.vcom + 42));
  assert(bus.powerOns == 1);
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+ assert(bus.cdi == 0xA9);
+ assert(bus.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,true);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
  assert(bus.powerOns == 2);
@@ -125,7 +147,18 @@ int main() {
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,false);
+ const auto oldWrites = bus.oldPlaneWrites;
+ const auto resets = bus.resets;
+ const auto targetPaints = bus.targetPaints;
+ fb.front() ^= 0xFF;
+ bus.failRefresh = true;
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+ assert(bus.oldPlaneWrites == oldWrites && bus.oldPlane != fb);
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+ assert(bus.resets == resets + 1 && bus.targetPaints == targetPaints + 1);
+ assert(bus.oldPlane == fb && bus.newPlane == fb);
+ std::cout << "PASS: UC8253 waveform selection, refresh recovery, power and grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"

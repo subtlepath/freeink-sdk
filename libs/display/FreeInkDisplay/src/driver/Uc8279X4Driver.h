@@ -77,6 +77,7 @@ class Uc8279X4Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFastClean(EpdBus& bus, const uint8_t* fb, const uint8_t* prev) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   // Refresh only a rectangular region. Without this the base PanelDriver

@@ -6,7 +6,7 @@
 // drives both X3 and X4.
 //
 // Three-tier differential refresh, all single-phase 1-bpp:
-//   FAST -> `_fast` turbo LUTs (DTM1 holds prev frame, diffs against it)
+//   FAST -> `_normal` page-turn LUTs (DTM1 holds the previous frame)
 //   HALF -> `_half` scrub LUTs (WW==BW, WB==BB: drive to target ignoring DTM1)
 //   FULL -> `_full` OEM bank from a white DTM1 baseline + post-full settle pass
 // Grayscale uses the base-dependent `_gc` nudge by default. Direct absolute
@@ -29,9 +29,9 @@ struct Uc8253LutBank {
 };
 
 struct Uc8253X3Config {
-  Uc8253LutBank normal;    // condition-pass / settle (CDI 0xA9)
+  Uc8253LutBank normal;    // page turns and condition-pass / settle (CDI 0xA9)
   Uc8253LutBank half;      // scrub (CDI 0xA9)
-  Uc8253LutBank fast;      // turbo differential (CDI 0x29)
+  Uc8253LutBank fast;      // turbo differential for the post-Full settle (CDI 0x29)
   Uc8253LutBank full;      // OEM full / factory (CDI 0x29)
   Uc8253LutBank gc;        // OEM 4-level grayscale nudge (CDI 0x29)
   Uc8253LutBank preBwMid;  // OEM grayscale preconditioning settle (CDI 0xA9)
@@ -88,7 +88,8 @@ private:
   void loadBank(EpdBus &bus, const Uc8253LutBank &bank);
   void loadBankCdi(EpdBus &bus, uint8_t cdi0, uint8_t cdi1,
                    const Uc8253LutBank &bank);
-  void triggerRefresh(EpdBus &bus, bool turnOff, const char *label = " X3_DRF");
+  bool waitForOperation(EpdBus& bus, const char* label, bool requireAssertion = true);
+  bool triggerRefresh(EpdBus &bus, bool turnOff, const char *label = " X3_DRF");
   void grayWindowIn(EpdBus &bus);
 
   const Uc8253X3Config& _cfg;
@@ -100,6 +101,7 @@ private:
 
   bool _isScreenOn = false;
   bool _redRamSynced = false;
+  bool _needsRecovery = false;
   bool _inGrayscaleMode = false;
   bool _absoluteInput = false;
   bool _directGrayPass = false;

@@ -168,6 +168,9 @@ class FreeInkDisplay {
 #endif
 
   void displayBuffer(RefreshMode mode = FAST_REFRESH, bool turnOffScreen = false);
+  // Try a fast waveform that drives every pixel toward its target. Drivers
+  // without this mode, or without a valid B/W baseline, use Half instead.
+  void displayBufferFastClean();
 
   // Non-blocking refresh: pushes the frame, starts the panel waveform, and
   // returns (~25 ms) while the panel refreshes on its own (~0.3-2 s). Poll
@@ -434,6 +437,7 @@ class FreeInkDisplay {
   void syncPendingAsync();
   // Shared body of displayBufferAsync() / triggerDisplayAsync(): fire the
   // update and return while the waveform runs (_asyncPending set).
+  void displayBufferImpl(RefreshMode mode, bool turnOffScreen, bool fastClean);
   void displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow = false);
   // One framebuffer-sized heap block (runtime panel's bufferSize, not
   // MAX_BUFFER_SIZE): PSRAM-first where available. Valid only after begin()

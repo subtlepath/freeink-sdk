@@ -18,7 +18,7 @@
 //                       PWR 43 00 78 78 17, VDCS 24, BTST 25 25 3C, PLL 0F, E1 02
 //   - kUc8279X3_BwGc  : B/W full (GC) waveform  (5 x 43, command-prefixed)
 //   - kUc8279X3_BwDu  : B/W fast (DU) waveform  (5 x 43, command-prefixed)
-//   - CDI 0x97 first refresh / 0xD7 later; DU adds E0=02, E5=5A.
+//   - CDI 0x97 first refresh / 0xD7 later.
 // XTF_AA / XTH4 banks supply overlay and absolute grayscale respectively.
 //
 // BUSY_N: low while busy (PON/DRF/POF all flag), same two-phase shape as the
@@ -88,14 +88,14 @@ class Uc8279Driver : public PanelDriver {
   // Load a raw (non-prefixed) 5x49-byte grayscale bank (XTF_AA or XTH4):
   // register destinations follow the bank's plane encoding, then the table.
   void loadRawBank(EpdBus& bus, const uint8_t (*bank)[49]);
+  void invalidateBaseline();
+  bool waitForOperation(EpdBus& bus, const char* label, bool requireAssertion = true);
   // Blocking PON -> DRF -> wait (-> POF) used by the grayscale paths.
-  void triggerGrayRefresh(EpdBus& bus, bool turnOff);
+  bool triggerGrayRefresh(EpdBus& bus, bool turnOff, const char* label = " 8279_gray_DRF");
   // Enter the full 792x528 PTL partial window (PTIN + PTL). ALL RAM plane writes
   // and refreshes must run in this window: normal mode addresses the controller's
-  // 800x600 frame (100-byte rows) and misaligns our 99-byte-row planes. The B/W
-  // path is implicitly windowed (init leaves this PTL set + displayStart's PTIN);
-  // the grayscale methods must re-assert it explicitly.
-  void grayWindowIn(EpdBus& bus);
+  // 800x600 frame (100-byte rows) and misaligns our 99-byte-row planes.
+  void fullWindowIn(EpdBus& bus);
 
   uint16_t _w;   // visible width  (792)
   uint16_t _h;   // visible height (528)
@@ -105,6 +105,7 @@ class Uc8279Driver : public PanelDriver {
   bool _isScreenOn = false;
   bool _firstRefresh = true;    // CDI 0x97 on the first refresh after init, 0xD7 after
   bool _oldPlaneValid = false;  // DTM1 holds a real previous frame (differential baseline)
+  bool _needsRecovery = false;
   bool _forceFullSyncNext = false;
   // Boot initial-full budget: force GC (strong clear) for this many content
   // paints after begin(), so the first screen after the splash is a real clear

@@ -13,6 +13,7 @@ unsigned long now;
 unsigned long readyAt;
 std::array<int, 64> levels{}, modes{};
 std::map<int, std::vector<uint8_t>> replies;
+std::vector<uint8_t> retryVer;
 std::vector<int> commands;
 std::vector<unsigned long> resets;
 std::vector<int> resetLevels;
@@ -29,6 +30,7 @@ void reset(BoardConfig::Board board, std::vector<uint8_t> ver, bool high = true)
   levels.fill(HIGH);
   modes.fill(INPUT);
   commands.clear(); resets.clear(); resetLevels.clear();
+  retryVer.clear();
   replies = {{0x70, ver}, {0x71, {0x13}}, {0xA2, std::vector<uint8_t>(49, 0)}};
 }
 
@@ -67,7 +69,8 @@ int digitalRead(int pin) {
   assert(levels[pins.sclk] == (sampleHigh ? HIGH : LOW));
   assert(modes[pin] == (sampleHigh ? INPUT : INPUT_PULLUP));
   assert(now >= 110 || !sampleHigh);
-  const auto& data = replies.at(command);
+  const auto& data = command == 0x70 && commands.size() == 2 && !retryVer.empty()
+                         ? retryVer : replies.at(command);
   assert(static_cast<size_t>(readBits / 8) < data.size());
   int value = (data[readBits / 8] >> (7 - readBits % 8)) & 1;
   ++readBits; ++samples;
@@ -116,6 +119,26 @@ int main() {
   assert(detectX3DisplayController() == X3DisplayVerdict::Uc8279Confirmed);
   assert(BoardConfig::ACTIVE.board == B::XteinkX4);
   checkX3Wire();
+
+  reset(B::XteinkX3, {0,0,0x00});
+  retryVer = {0,0,0x66};
+  assert(detectX3DisplayController(ver) == X3DisplayVerdict::Uc8279Confirmed);
+  assert(ver[2] == 0x66 && holds == 2 && now == 222);
+  assert(commands == (std::vector<int>{0x70,0x70}));
+
+  reset(B::XteinkX3, {0xff,0xff,0xff});
+  assert(detectX3DisplayController(ver) == X3DisplayVerdict::Uc8253Assumed);
+  checkX3Wire();
+
+  reset(B::XteinkX3, {0xff,0xff,0xff});
+  readyAt = 450;
+  retryVer = {0,0,0x66};
+  assert(detectX3DisplayController(ver) == X3DisplayVerdict::Uc8279Confirmed);
+  assert(ver[2] == 0x66 && holds == 2 && !getXteinkDisplayProbeDiag().busyTimedOut);
+
+  reset(B::XteinkX3, {0,0,0x68});
+  assert(detectX3DisplayController(ver) == X3DisplayVerdict::Inconclusive);
+  assert(ver[2] == 0x68 && holds == 2);
 
   reset(B::XteinkX3, {0,0,0x66});
   assert(applyXteinkDisplayController());

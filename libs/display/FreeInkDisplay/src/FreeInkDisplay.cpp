@@ -699,6 +699,14 @@ bool FreeInkDisplay::refreshBusy() {
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
+  displayBufferImpl(mode, turnOffScreen, /*fastClean=*/false);
+}
+
+void FreeInkDisplay::displayBufferFastClean() {
+  displayBufferImpl(HALF_REFRESH, /*turnOffScreen=*/false, /*fastClean=*/true);
+}
+
+void FreeInkDisplay::displayBufferImpl(RefreshMode mode, bool turnOffScreen, bool fastClean) {
   cancelGrayscalePass();
   _grayPassFailed = false;
   DisplayPmLock pmLock;
@@ -710,9 +718,13 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
   if (_inversionDirty && mode == FAST_REFRESH) {
     mode = HALF_REFRESH;
   }
+  const auto paint = [&](const uint8_t* next, const uint8_t* prev, RefreshMode effectiveMode) {
+    if (fastClean && !_inversionDirty) _driver->displayFastClean(_bus, next, prev);
+    else _driver->display(_bus, next, prev, toInternal(effectiveMode), turnOffScreen);
+  };
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   if (_inverted) invertBytes(frameBuffer, bufferSize);
-  _driver->display(_bus, frameBuffer, nullptr, toInternal(mode), turnOffScreen);
+  paint(frameBuffer, nullptr, mode);
   if (_inverted) invertBytes(frameBuffer, bufferSize);
   // The blocking path resynced the controller's baseline from the live
   // framebuffer; the async shadow no longer matches what is displayed.
@@ -725,7 +737,7 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
     invertBytes(next, bufferSize);
     invertBytes(const_cast<uint8_t*>(prev), bufferSize);
   }
-  _driver->display(_bus, next, prev, toInternal(effMode), turnOffScreen);
+  paint(next, prev, effMode);
   if (_inverted) {
     invertBytes(next, bufferSize);
     invertBytes(const_cast<uint8_t*>(prev), bufferSize);

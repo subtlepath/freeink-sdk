@@ -158,14 +158,18 @@ class EpdBus {
   [[nodiscard]] Transaction beginTxn();
 
   // Wait for a refresh/operation to finish using the configured (or given) polarity.
-  void waitBusy(const char* tag = nullptr);
-  void waitBusy(BusyPolarity p, const char* tag = nullptr);
+  // Returns false on timeout. X3TwoPhase power commands may pass false for
+  // requireAssertion to accept an idle pin when no LOW pulse was sampled.
+  bool waitBusy(const char* tag = nullptr, bool requireAssertion = true);
+  bool waitBusy(BusyPolarity p, const char* tag = nullptr);
 
   // Like waitBusy(), but sleeps the calling task on a BUSY-edge interrupt and
   // wakes exactly on the completion edge instead of polling every 1 ms. For the
   // refresh-completion wait: it confirms the waveform is running (short bounded
   // poll) before arming, so it is safe to call right after firing the refresh.
-  void waitRefreshComplete(const char* tag = nullptr);
+  // A split X3 refresh can pass busyAsserted after observing BUSY low in its
+  // start phase. Completion may then occur before this wait begins.
+  bool waitRefreshComplete(const char* tag = nullptr, bool busyAsserted = false);
 
   // Instantaneous BUSY-pin read for non-blocking refresh polling. The UC/X3
   // active-low conventions both terminate HIGH, so LOW reports busy.
@@ -228,6 +232,8 @@ class EpdBus {
   }
 
   void createPmLocks();
+  enum class BusyAssertion { Required, Optional, Observed };
+  bool waitBusyImpl(BusyPolarity p, const char* tag, BusyAssertion assertion);
   [[nodiscard]] Transaction transaction();
 
   EpdPins _pins{-1, -1, -1, -1, -1, -1};

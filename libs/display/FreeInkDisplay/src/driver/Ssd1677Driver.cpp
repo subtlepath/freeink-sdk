@@ -592,6 +592,18 @@ void Ssd1677Driver::writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, u
   bus.data(data, static_cast<uint16_t>(size));
 }
 
+void Ssd1677Driver::writeInvertedRed(EpdBus& bus, const uint8_t* fb) {
+  setRamArea(bus, 0, 0, _w, _h);
+  bus.cmd(CMD_WRITE_RAM_RED);
+  auto txn = bus.beginTxn();
+  uint8_t chunk[128];
+  for (uint32_t offset = 0; offset < _bufferSize; offset += sizeof(chunk)) {
+    const uint16_t count = _bufferSize - offset < sizeof(chunk) ? _bufferSize - offset : sizeof(chunk);
+    for (uint16_t i = 0; i < count; ++i) chunk[i] = static_cast<uint8_t>(~fb[offset + i]);
+    txn.writeBytes(chunk, count);
+  }
+}
+
 void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async, bool grayRecovery) {
   _pendingPowerOff = false;
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
@@ -793,6 +805,10 @@ void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   displayImpl(bus, fb, prev, mode, turnOff, /*async=*/false);
 }
 
+void Ssd1677Driver::displayFastClean(EpdBus& bus, const uint8_t* fb, const uint8_t* prev) {
+  display(bus, fb, prev, RefreshMode::FastClean, /*turnOff=*/false);
+}
+
 // Deferred refresh: fire the update and return; displayFinish() waits it out.
 // Skips the single-buffer post-refresh baseline resync — the facade supplies
 // `prev` (its shadow) on shadowed updates, and the no-shadow/grayscale flow
@@ -832,20 +848,15 @@ void Ssd1677Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
   _textAaRestoreOwed = false;
   if (!needOldPlane) return;
   // Ink is the complement of the shown page; stage() may already hold new planes.
-  setRamArea(bus, 0, 0, _w, _h);
-  bus.cmd(CMD_WRITE_RAM_RED);
-  auto txn = bus.beginTxn();
-  uint8_t chunk[128];
-  for (uint32_t offset = 0; offset < _bufferSize; offset += sizeof(chunk)) {
-    const uint16_t count = _bufferSize - offset < sizeof(chunk) ? _bufferSize - offset : sizeof(chunk);
-    for (uint16_t i = 0; i < count; ++i) chunk[i] = static_cast<uint8_t>(~_textAa.ink()[offset + i]);
-    txn.writeBytes(chunk, count);
-  }
+  writeInvertedRed(bus, _textAa.ink());
 }
 
 void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff,
                                 bool async) {
-  restoreTextAaBaseline(bus, refreshReadsRed(prev, mode));
+  const bool fastClean = mode == RefreshMode::FastClean && !_needsInitialFull && !_needsGrayClear &&
+                         !_inGrayscaleMode && _cfg.fastSeqOverride != 0 && !_cfg.piccoWaveforms && !_cfg.blackPulseClean;
+  if (mode == RefreshMode::FastClean) mode = fastClean ? RefreshMode::Fast : RefreshMode::Half;
+  restoreTextAaBaseline(bus, !fastClean && refreshReadsRed(prev, mode));
   _textAa.invalidate();
   _piccoAbsoluteRetained = false;
   const bool cold = _needsInitialFull;
@@ -860,7 +871,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     prev = _piccoOld;
   }
   _piccoGrayPending = false;
-  _pendingFrameSync = _cfg.blackPulseClean && async;
+  _pendingFrameSync = (fastClean || _cfg.blackPulseClean) && async;
   if (_needsGrayClear) {
     if (mode == RefreshMode::Fast) mode = _cfg.halfSeqOverride ? RefreshMode::Half : RefreshMode::Full;
     _needsGrayClear = false;
@@ -935,7 +946,9 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
     } else {
       writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
-      if (_darkBackground && _cfg.piccoWaveforms && _cfg.fastLut == lut_picco_depg_custom_fast) {
+      if (fastClean) {
+        writeInvertedRed(bus, fb);
+      } else if (_darkBackground && _cfg.piccoWaveforms && _cfg.fastLut == lut_picco_depg_custom_fast) {
         // Re-drive every pixel toward its target instead of idling the black background.
         setRamArea(bus, 0, 0, _w, _h);
         bus.cmd(CMD_WRITE_RAM_RED);
@@ -965,7 +978,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
   // (Async updates always come with a facade-owned prev, so this never runs
   // while a refresh is still in flight.)
-  if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
+  if ((prev == nullptr || fastClean || _cfg.blackPulseClean || grayRecovery) && !async &&
       (!_cfg.piccoWaveforms || grayRecovery)) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);

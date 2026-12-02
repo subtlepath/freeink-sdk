@@ -27,7 +27,11 @@ with tempfile.TemporaryDirectory(prefix="uc8279-test-") as directory:
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
 inline unsigned long millis() { static unsigned long t; return ++t; }
 inline void delay(unsigned long) {}
-inline int digitalRead(int) { return 0; }
+struct FakeSerial {
+  explicit operator bool() const { return false; }
+  template<class... Args> void printf(const char*, Args...) {}
+};
+inline FakeSerial Serial;
 ''')
     (root / "BoardConfig.h").write_text('''#pragma once
 namespace BoardConfig {
@@ -38,14 +42,23 @@ inline struct { unsigned short displayWidth=792, displayHeight=528; unsigned dis
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include <cassert>
 namespace freeink {
 enum class BusyPolarity { X3TwoPhase };
 class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters, lastBwBank;
-  unsigned refreshes=0;
-  void cmd(uint8_t c) { command=c; if(c==0x12) ++refreshes; }
+  std::vector<unsigned> commands;
+  unsigned refreshes=0, resets=0, oldPlaneWrites=0;
+  bool inWindow=false, assertBusy=true, completeRefresh=true;
+  void cmd(uint8_t c) {
+    command=c;
+    commands.push_back(c);
+    if(c==0x91) inWindow=true;
+    if(c==0x92) inWindow=false;
+    if(c==0x12) { assert(inWindow); ++refreshes; }
+  }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
     if(command == 0x20 && n == 42) lastBwBank.assign(p,p+n);
@@ -57,21 +70,30 @@ public:
   }
   void cmdData(uint8_t c, const uint8_t* p, size_t n) { cmd(c); data(p,n); }
   void sendPlaneFlippedInverted(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
+    sendPlaneFlipped(c, p, h, wb);
     auto& dst = c == 0x10 ? oldPlane : newPlane;
-    dst.assign(p,p+size_t(h)*wb);
     for(auto& b : dst) b = ~b;
   }
   void sendPlaneFlipped(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
+    assert(inWindow);
+    cmd(c);
+    if(c==0x10) ++oldPlaneWrites;
     (c == 0x10 ? oldPlane : newPlane).assign(p,p+size_t(h)*wb);
   }
   void fillPlane(uint8_t c, uint8_t v, uint16_t h, uint16_t wb) {
+    assert(inWindow);
+    cmd(c);
+    if(c==0x10) ++oldPlaneWrites;
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
-  void reset(int) {}
-  void waitBusy(const char*) {}
-  void waitRefreshComplete(const char*) {}
-  struct Pins { int8_t busy=0; };
-  Pins pins() const { return {}; }
+  void reset(int) { ++resets; inWindow=false; }
+  bool waitBusy(const char*, bool = true) { return true; }
+  bool isBusy() const { return assertBusy; }
+  bool waitRefreshComplete(const char*, bool busyAsserted) {
+    assert(busyAsserted && inWindow);
+    commands.push_back(0x100);
+    return completeRefresh;
+  }
   struct Transaction { void writeBytes(const uint8_t*, size_t) {} void end() {} };
   Transaction beginTxn() { return {}; }
 };

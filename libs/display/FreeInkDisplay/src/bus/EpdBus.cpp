@@ -7,6 +7,7 @@
 #endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <string.h>
 
 #if FREEINK_DEVICE_PAPERMONO
 #include <PaperMonoBoard.h>
@@ -24,6 +25,30 @@ extern "C" void freeink_board_epd_power(bool enabled) __attribute__((weak));
 extern "C" void freeink_board_epd_reset(bool high) __attribute__((weak));
 
 namespace {
+// Arduino's ESP32 SPI writer reads whole 32-bit words, including the last
+// partial word. Keep that padding in memory only, outside the wire payload.
+void writeSpiBytes(const uint8_t* data, uint16_t len) {
+  constexpr uint16_t chunkSize = 128;
+  const bool aligned = reinterpret_cast<uintptr_t>(data) % sizeof(uint32_t) == 0;
+  const uint16_t wholeBytes = len & ~3u;
+  if (len == 0) return;
+  if (aligned && (len == wholeBytes || len >= chunkSize)) {
+    SPI.writeBytes(data, wholeBytes);
+    data += wholeBytes;
+    len -= wholeBytes;
+  }
+
+  uint32_t staging[chunkSize / sizeof(uint32_t)];
+  while (len != 0) {
+    const uint16_t count = len < chunkSize ? len : chunkSize;
+    if (count % sizeof(uint32_t) != 0) staging[count / sizeof(uint32_t)] = 0;
+    memcpy(staging, data, count);
+    SPI.writeBytes(reinterpret_cast<const uint8_t*>(staging), count);
+    data += count;
+    len -= count;
+  }
+}
+
 // EPD power/reset for boards without direct GPIOs: SDK board support first,
 // then the consumer hooks.
 void boardEpdPower(bool enabled) {
@@ -129,7 +154,7 @@ void EpdBus::Transaction::data(uint8_t d) {
 
 void EpdBus::Transaction::writeBytes(const uint8_t* d, uint16_t len) {
   digitalWrite(_bus->_pins.dc, HIGH);
-  SPI.writeBytes(d, len);
+  writeSpiBytes(d, len);
 }
 
 EpdBus::~EpdBus() {
@@ -258,7 +283,7 @@ void EpdBus::data(const uint8_t* d, uint16_t len) {
   auto txn = transaction();
   digitalWrite(_pins.dc, HIGH);
   digitalWrite(_pins.cs, LOW);
-  SPI.writeBytes(d, len);
+  writeSpiBytes(d, len);
 }
 
 void EpdBus::cmdData(uint8_t c, const uint8_t* d, uint16_t len) {
@@ -267,8 +292,7 @@ void EpdBus::cmdData(uint8_t c, const uint8_t* d, uint16_t len) {
   digitalWrite(_pins.dc, LOW);
   txn.transfer(c);
   if (len > 0 && d != nullptr) {
-    digitalWrite(_pins.dc, HIGH);
-    SPI.writeBytes(d, len);
+    txn.writeBytes(d, len);
   }
 }
 
@@ -292,16 +316,20 @@ void EpdBus::createPmLocks() {
 #endif
 }
 
-void EpdBus::waitBusy(const char* tag) { waitBusy(_busy, tag); }
+bool EpdBus::waitBusy(const char* tag, bool requireAssertion) {
+  return waitBusyImpl(_busy, tag, requireAssertion ? BusyAssertion::Required : BusyAssertion::Optional);
+}
 
-void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
+bool EpdBus::waitBusy(BusyPolarity p, const char* tag) { return waitBusyImpl(p, tag, BusyAssertion::Required); }
+
+bool EpdBus::waitBusyImpl(BusyPolarity p, const char* tag, BusyAssertion assertion) {
   const unsigned long start = millis();
   // Both hooks engage lazily, only once the wait has proven long (see
   // setBusyWaitHooks). longWait gates the slice hook independently of the
   // begin hook's presence; hookFired guarantees the end hook is balanced.
   bool longWait = false;
   bool hookFired = false;
-  bool x3SawLow = false;
+  bool x3SawLow = assertion == BusyAssertion::Observed;
 
   if (p == BusyPolarity::ActiveHigh) {
     while (digitalRead(_pins.busy) == HIGH) {
@@ -361,7 +389,7 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
       }
     }
   } else {  // X3TwoPhase: wait for the LOW edge, then wait back to HIGH
-    while (digitalRead(_pins.busy) == HIGH) {
+    while (!x3SawLow && digitalRead(_pins.busy) == HIGH) {
       delay(1);
       if (millis() - start > 1000) break;
     }
@@ -382,24 +410,28 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
   }
 
   if (hookFired && _busyWaitEndHook != nullptr) _busyWaitEndHook();
-  if (p == BusyPolarity::X3TwoPhase && !x3SawLow) return;
+  const int readyLevel = p == BusyPolarity::ActiveHigh ? LOW : HIGH;
+  const bool missedRequiredEdge = p == BusyPolarity::X3TwoPhase && assertion == BusyAssertion::Required && !x3SawLow;
+  const bool complete = digitalRead(_pins.busy) == readyLevel && !missedRequiredEdge;
 
   if (tag && Serial) {
-    Serial.printf("[%lu]   Wait complete: %s (%lu ms)\n", millis(), tag, millis() - start);
+    Serial.printf("[%lu]   Wait %s: %s (%lu ms)\n", millis(), complete ? "complete" : "timeout", tag,
+                  millis() - start);
   }
+  return complete;
 }
 
-void EpdBus::waitRefreshComplete(const char* tag) {
+bool EpdBus::waitRefreshComplete(const char* tag, bool busyAsserted) {
   // The X4 Pro UC production wait is level-based, not edge-qualified. Keep the
   // same one-tick/idle-HIGH rule for refresh completion so a missed assertion
   // edge can never make the caller write RAM while the waveform is still busy.
   if (_busy == BusyPolarity::UcIdleHigh) {
-    waitBusy(_busy, tag);
-    return;
+    return waitBusy(_busy, tag);
   }
   // Keep refresh assertion grace even when command waits use the faster
   // ready-level policy. Both polling fallbacks must still catch a late BUSY.
   const BusyPolarity refreshPolarity = _busy == BusyPolarity::ActiveLowReady ? BusyPolarity::ActiveLow : _busy;
+  const BusyAssertion assertion = busyAsserted ? BusyAssertion::Observed : BusyAssertion::Required;
   // A host that installed a busy-wait slice hook (e.g. CrossPoint light-sleeping
   // through the refresh) must keep the polling path: waitBusy() invokes the slice
   // hook on each idle step, while this ISR path sleeps the task on a semaphore and
@@ -424,15 +456,13 @@ void EpdBus::waitRefreshComplete(const char* tag) {
         delayMicroseconds(200);
       }
     }
-    waitBusy(refreshPolarity, tag);
-    return;
+    return waitBusyImpl(refreshPolarity, tag, assertion);
   }
   // ISR-driven completion wait: sleep the task on a semaphore and wake on the
   // exact BUSY completion edge, instead of polling every 1 ms. Falls back to
   // polling if the semaphore could not be created.
   if (!s_epdRefreshDone) {
-    waitBusy(refreshPolarity, tag);
-    return;
+    return waitBusyImpl(refreshPolarity, tag, assertion);
   }
   // Levels by polarity. CHANGE is armed so both the delayed BUSY assertion and
   // its completion are event-driven; the task never polls during either phase.
@@ -444,19 +474,21 @@ void EpdBus::waitRefreshComplete(const char* tag) {
   xSemaphoreTake(s_epdRefreshDone, 0);  // drain any stale token
   attachInterrupt(digitalPinToInterrupt(_pins.busy), epdBusyIsr, CHANGE);
 
-  bool sawWorking = digitalRead(_pins.busy) == workingLevel;
-  if (!sawWorking) {
+  if (digitalRead(_pins.busy) != workingLevel) {
+    if (busyAsserted) {
+      detachInterrupt(digitalPinToInterrupt(_pins.busy));
+      return true;
+    }
     // BUSY assertion can trail MASTER_ACTIVATION by a few microseconds. Sleep
     // until an edge instead of delay(1) polling. No edge in 20 ms means the
     // command was a no-op or its entire pulse completed before we armed.
     if (xSemaphoreTake(s_epdRefreshDone, pdMS_TO_TICKS(20)) != pdTRUE) {
       detachInterrupt(digitalPinToInterrupt(_pins.busy));
-      return;
+      return false;
     }
-    sawWorking = digitalRead(_pins.busy) == workingLevel;
-    if (!sawWorking && digitalRead(_pins.busy) == doneLevel) {
+    if (digitalRead(_pins.busy) == doneLevel) {
       detachInterrupt(digitalPinToInterrupt(_pins.busy));
-      return;
+      return false;
     }
   }
 
@@ -469,9 +501,12 @@ void EpdBus::waitRefreshComplete(const char* tag) {
   if (hook && _busyWaitEndHook != nullptr) _busyWaitEndHook();
 
   detachInterrupt(digitalPinToInterrupt(_pins.busy));
+  const bool complete = digitalRead(_pins.busy) == doneLevel;
   if (tag && Serial) {
-    Serial.printf("[%lu]   Wait complete: %s (%lu ms)\n", millis(), tag, millis() - start);
+    Serial.printf("[%lu]   Wait %s: %s (%lu ms)\n", millis(), complete ? "complete" : "timeout", tag,
+                  millis() - start);
   }
+  return complete;
 }
 
 void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
@@ -487,7 +522,7 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
   // Streams ~plane[i] row-reversed without a host-side copy of the inverted
   // frame (the C3 boards have no RAM to spare for one). Same single CS-low
   // burst contract as sendPlaneFlipped().
-  uint8_t chunk[128];
+  alignas(uint32_t) uint8_t chunk[128];
   cmd(ramCmd);
   auto txn = beginTxn();
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
@@ -507,7 +542,7 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
 void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes) {
   // Reusable constant-fill chunk; wide rows are written in multiple bursts so a
   // widthBytes larger than the chunk is streamed in full (no silent truncation).
-  uint8_t chunk[128];
+  alignas(uint32_t) uint8_t chunk[128];
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);
   auto txn = beginTxn();

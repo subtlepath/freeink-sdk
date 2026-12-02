@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix="freeink-bus-test-") as directory:
 #define IRAM_ATTR
 inline uint64_t nowUs = 0, busyStartUs = 0, busyEndUs = 0;
 inline int busyLevel = LOW, busyMode = -1;
+inline int csLevel = HIGH, dcLevel = HIGH;
 inline bool allocateSemaphore = true, token = false;
 inline void (*isr)() = nullptr;
 inline unsigned long millis() { return nowUs / 1000; }
@@ -34,7 +35,10 @@ inline void delayMicroseconds(unsigned us) { nowUs += us; }
 inline int digitalRead(int) {
   return nowUs >= busyStartUs && nowUs < busyEndUs ? busyLevel : !busyLevel;
 }
-inline void digitalWrite(int, int) {}
+inline void digitalWrite(int pin, int level) {
+  if (pin == 2) csLevel = level;
+  if (pin == 3) dcLevel = level;
+}
 inline void pinMode(int pin, int mode) { if (pin == 5) busyMode = mode; }
 inline int digitalPinToInterrupt(int pin) { return pin; }
 inline void attachInterrupt(int, void (*fn)(), int) { isr = fn; }
@@ -46,16 +50,36 @@ struct FakeSerial {
 inline FakeSerial Serial;
 ''')
     (root / "SPI.h").write_text('''#pragma once
+#include <Arduino.h>
+#include <cassert>
 #include <cstdint>
+#include <vector>
 #define MSBFIRST 1
 #define SPI_MODE0 0
 struct SPISettings { SPISettings(uint32_t=0, int=0, int=0) {} };
 struct FakeSPI {
+ struct Transaction { std::vector<uint8_t> commands, data; };
+ std::vector<Transaction> wire;
  void begin(int,int,int,int) {}
- void beginTransaction(SPISettings) {}
- void endTransaction() {}
- uint8_t transfer(uint8_t v) { return v; }
- void writeBytes(const uint8_t*, uint16_t) {}
+ void beginTransaction(SPISettings) { wire.emplace_back(); }
+ void endTransaction() { assert(csLevel == HIGH); }
+ uint8_t transfer(uint8_t v) {
+   assert(csLevel == LOW);
+   (dcLevel == HIGH ? wire.back().data : wire.back().commands).push_back(v);
+   return v;
+ }
+ void writeBytes(const uint8_t* data, uint16_t count) {
+   assert(csLevel == LOW && dcLevel == HIGH);
+   assert(reinterpret_cast<uintptr_t>(data) % 4 == 0);
+   // Model the ESP32 core's source reads and exact wire length.
+   for (unsigned i = 0; i < count; i += 4) {
+     uint8_t word[4];
+     memcpy(word, data + i, 4);
+     const unsigned used = std::min(4u, count - i);
+     wire.back().data.insert(wire.back().data.end(), word, word + used);
+     for (unsigned pad = used; pad < 4; ++pad) assert(word[pad] == 0);
+   }
+ }
 };
 inline FakeSPI SPI;
 ''')

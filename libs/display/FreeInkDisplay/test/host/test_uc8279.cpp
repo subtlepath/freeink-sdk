@@ -56,7 +56,38 @@ int main() {
   }
   driver.deepSleep(bus);
   driver.begin(bus);
-  driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+  bus.commands.clear();
+  assert(driver.displayStart(bus, bw.data(), nullptr, RefreshMode::Fast, false));
+  assert(bus.newPlane == bw && bus.inWindow);
+  for (size_t i = 0; i < n; ++i) assert(bus.oldPlane[i] == (bw[i] ^ 0xFF));
+  const std::vector<unsigned> paint = {0x91, 0x90, 0x10, 0x11, 0x13, 0x11, 0x50,
+                                       0x20, 0x21, 0x22, 0x23, 0x24, 0x04, 0x12};
+  assert(bus.commands == paint);
+  bus.commands.clear();
+  driver.displayFinish(bus, bw.data());
   assert(bus.oldPlane == bw && bus.newPlane == bw);
-  std::cout << "PASS: UC8279 overlay/absolute LUT mapping, unchanged planes, cleanup and wake\n";
+  assert(bus.commands == (std::vector<unsigned>{0x100, 0x50, 0x10, 0x11, 0x92}) && !bus.inWindow);
+
+  // The second B/W paint still uses GC but relies on the now-valid OLD plane.
+  const auto oldWrites = bus.oldPlaneWrites;
+  assert(driver.displayStart(bus, msb.data(), nullptr, RefreshMode::Fast, false));
+  assert(bus.oldPlane == bw && bus.oldPlaneWrites == oldWrites);
+  driver.displayFinish(bus, msb.data());
+  assert(bus.oldPlane == msb);
+  for (bool failBeforeBusy : {false, true}) {
+    const auto writes = bus.oldPlaneWrites;
+    const auto resets = bus.resets;
+    bus.assertBusy = !failBeforeBusy;
+    bus.completeRefresh = false;
+    assert(driver.displayStart(bus, lsb.data(), nullptr, RefreshMode::Fast, false) == !failBeforeBusy);
+    driver.displayFinish(bus, lsb.data());
+    assert(bus.oldPlaneWrites == writes && bus.inWindow);
+    bus.assertBusy = bus.completeRefresh = true;
+    assert(driver.displayStart(bus, msb.data(), nullptr, RefreshMode::Fast, false));
+    assert(bus.resets == resets + 1);
+    for (size_t i = 0; i < n; ++i) assert(bus.oldPlane[i] == (msb[i] ^ 0xFF));
+    driver.displayFinish(bus, msb.data());
+    assert(bus.oldPlane == msb && !bus.inWindow);
+  }
+  std::cout << "PASS: UC8279 waveforms, window ordering, grayscale, wake and BUSY recovery\n";
 }

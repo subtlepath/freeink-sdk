@@ -53,6 +53,7 @@ bool detectXteinkIsX3();
 enum class X3DisplayVerdict : uint8_t { Uc8253Assumed, Uc8279Confirmed, Inconclusive };
 
 // Probe using the fixed X3 pins, independent of the current ACTIVE profile.
+// Retry once after reset on an unknown ID or a UC8253 assumption with BUSY timeout.
 // Reports three raw VER bytes with the remaining two zero-filled. The legacy
 // FLG out-param is zero (not read). Only meaningful on a confirmed X3; without
 // FREEINK_DEVICE_X3 this is a no-op returning Uc8253Assumed.

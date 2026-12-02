@@ -134,6 +134,46 @@ static void testSsd() {
 }
 
 template <class Driver>
+static void testFastClean(uint8_t oldCommand, uint8_t refreshCommand, uint8_t modeRegister,
+                          uint8_t halfMode, uint8_t fastMode, unsigned gateOffset, bool reverse) {
+  Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  const auto page = frame(27);
+  std::memcpy(display.getFrameBuffer(), page.data(), page.size());
+  display.displayBufferFastClean();
+  assert(lastRegister(display._bus, modeRegister) == halfMode);
+
+  std::memcpy(display.getFrameBuffer(), page.data(), page.size());
+  display._bus.clear();
+  display.displayBufferFastClean();
+  const auto& writes = display._bus.writes;
+  assert(lastRegister(display._bus, modeRegister) == fastMode);
+  assert(std::count_if(writes.begin(), writes.end(), [refreshCommand](const auto& w) {
+    return w.command == refreshCommand;
+  }) == 1);
+  const auto old = std::find_if(writes.begin(), writes.end(), [oldCommand](const auto& w) {
+    return w.command == oldCommand;
+  });
+  const auto activation = std::find_if(writes.begin(), writes.end(), [refreshCommand](const auto& w) {
+    return w.command == refreshCommand;
+  });
+  assert(old < activation && old->bytes.size() >= (gateOffset + 480) * 100);
+  const auto& baseline = lastPlane(display._bus, oldCommand);
+  assert(baseline.size() == old->bytes.size());
+  for (unsigned y = 0; y < 480; ++y) {
+    for (unsigned x = 0; x < 100; ++x) {
+      const size_t dst = (gateOffset + (reverse ? 479 - y : y)) * 100 + x;
+      assert(old->bytes[dst] == uint8_t(~page[y * 100 + x]));
+      assert(baseline[dst] == page[y * 100 + x]);
+    }
+  }
+  display.releaseBuffers();
+  if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(driver._grayBase);
+}
+
+template <class Driver>
 static void testAsyncFrame() {
   Driver driver;
   FreeInkDisplay display(12, 11, 13, 18, 14, 6);
@@ -1393,6 +1433,9 @@ int main(int argc, char** argv) {
   testStream<Uc8179Driver>(true, 0);
   testStream<Uc8279X4Driver>(false, 120);
   testSsd();
+  testFastClean<Ssd1677Driver>(0x26, 0x20, 0x22, 0xd7, 0xfc, 0, false);
+  testFastClean<Uc8179Driver>(0x10, 0x12, 0xe5, 0x1e, 0x5a, 0, true);
+  testFastClean<Uc8279X4Driver>(0x10, 0x12, 0xe5, 0x1e, 0x5a, 120, false);
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
