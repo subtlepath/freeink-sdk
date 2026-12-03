@@ -178,7 +178,7 @@ For the board-profile and display-probe regression test, follow the
 ```sh
 sh tools/simulator/test/run.sh           # firmware built from source
 sh tools/simulator/test/run-emulator.sh  # a device-ready firmware image
-sh tools/simulator/test/run-emulator-units.sh  # the emulated CPU, PSRAM, SHA and inflate
+sh tools/simulator/test/run-emulator-units.sh  # the emulated CPU, flash, PSRAM, SHA and inflate
 ```
 
 The first builds the simulator daemon and a demo firmware for the Xteink X4

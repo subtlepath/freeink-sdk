@@ -15,6 +15,7 @@ run() {  # name, then the sources and libraries it needs
 E=$SIM_DIR/emu
 run sha
 run inflate -lz
+run flash "$E/FlashController.cpp" "$E/Peripherals.cpp" "$E/Bus.cpp" "$E/Image.cpp" "$E/Soc.cpp" "$E/Md5.cpp"
 run psram "$E/Bus.cpp" "$E/Soc.cpp" "$E/Image.cpp" "$E/Md5.cpp"
 run xtensa "$E/XtensaCore.cpp" "$E/Bus.cpp" "$E/Soc.cpp" "$E/Image.cpp" "$E/Md5.cpp" \
   "$E/Rom.cpp" "$E/RomHandlers.cpp" "$E/RomFlash.cpp"

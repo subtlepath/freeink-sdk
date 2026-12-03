@@ -753,5 +753,5 @@ tools/simulator/
   examples/demo/              a fixture firmware
   test/run.sh                 the host-bundle regression suite
   test/run-emulator.sh        the device-image regression suite
-  test/run-emulator-units.sh  the emulated CPU, PSRAM, SHA and inflate, without an image
+  test/run-emulator-units.sh  the emulated CPU, flash, PSRAM, SHA and inflate, without an image
 ```

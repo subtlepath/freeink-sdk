@@ -58,6 +58,10 @@ constexpr uint8_t kOpEnableReset = 0x66;
 constexpr uint8_t kOpReset = 0x99;
 constexpr uint8_t kOpEnterQpi = 0x38;
 
+// WEL in the chip's status register. It drops when a write or erase is taken,
+// and drivers read it back to find out whether one was.
+constexpr uint8_t kStatusWriteEnabled = 0x02;
+
 bool isReadOpcode(uint8_t opcode) {
   switch (opcode) {
     case 0x03:  // read
@@ -130,16 +134,21 @@ void FlashControllerDevice::runUserTransaction() {
   const uint32_t address = GenericPeripheral::read(kAddr);
   const uint8_t opcode = static_cast<uint8_t>(user2 & 0xFF);
 
-  // Address phase: the controller puts the address in the high bits of
-  // SPI_MEM_ADDR_REG, left-justified by the configured address length.
+  // The address is right-aligned in SPI_MEM_ADDR_REG, whatever its length.
+  // (The original ESP32 left-justifies it.)
   const uint32_t addressBits = ((GenericPeripheral::read(kUser1) >> 26) & 0x3F) + 1;
-  const uint32_t flashAddress =
-      (user & kUsrAddr) ? (addressBits >= 32 ? address : address >> (32 - addressBits)) : 0;
+  uint32_t flashAddress =
+      (user & kUsrAddr) ? (addressBits >= 32 ? address : address & ((1u << addressBits) - 1)) : 0;
 
   const uint32_t misoBytes = (user & kUsrMiso) ? ((GenericPeripheral::read(kMisoDlen) & 0x3FF) + 1 + 7) / 8 : 0;
   const uint32_t mosiBytes = (user & kUsrMosi) ? ((GenericPeripheral::read(kMosiDlen) & 0x3FF) + 1 + 7) / 8 : 0;
 
   if (!(user & kUsrCommand)) return;
+
+  // An erase has no data, so any it carries is the rest of the address: on the
+  // S3, ESP-IDF sends the low byte that way to have the access permission-checked.
+  const bool erase = opcode == kOpSectorErase || opcode == kOpBlockErase32 || opcode == kOpBlockErase64;
+  if (erase && mosiBytes == 1 && addressBits == 16) flashAddress = (flashAddress << 8) | (words_[0] & 0xFF);
 
   switch (opcode) {
     case kOpReadId: {
@@ -151,9 +160,8 @@ void FlashControllerDevice::runUserTransaction() {
       return;
     }
     case kOpReadStatus1: {
-      const uint8_t value = static_cast<uint8_t>(status_ & 0xFF);
+      const uint8_t value = writeEnabled_ ? kStatusWriteEnabled : 0;
       writeDataWords(&value, 1);
-      status_ = value;
       return;
     }
     case kOpReadStatus2: {
@@ -167,11 +175,9 @@ void FlashControllerDevice::runUserTransaction() {
       return;
     case kOpWriteEnable:
       writeEnabled_ = true;
-      status_ |= 0x02;
       return;
     case kOpWriteDisable:
       writeEnabled_ = false;
-      status_ &= ~0x02u;
       return;
     case kOpSectorErase:
       flash_.erase(flashAddress & ~0xFFFu, 4096);
@@ -240,7 +246,7 @@ void FlashControllerDevice::runDedicatedCommand(uint32_t command) {
     return;
   }
   if (command & kFlashRdsr) {
-    status_ = 0;
+    status_ = writeEnabled_ ? kStatusWriteEnabled : 0;
     return;
   }
   if (command & kFlashWren) {
@@ -259,20 +265,20 @@ void FlashControllerDevice::runDedicatedCommand(uint32_t command) {
     return;
   }
   if (command & kFlashPp) {
+    // The address register's top byte is the number of bytes to program.
     uint8_t buffer[kWordCount * 4];
     readDataWords(buffer, sizeof(buffer));
-    flash_.write(address, buffer, sizeof(buffer));
-    return;
-  }
-  if (command & kFlashSe) {
+    flash_.write(address, buffer, std::min<size_t>(GenericPeripheral::read(kAddr) >> 24, sizeof(buffer)));
+  } else if (command & kFlashSe) {
     flash_.erase(address & ~0xFFFu, 4096);
-    return;
-  }
-  if (command & kFlashBe) {
+  } else if (command & kFlashBe) {
     flash_.erase(address & ~0xFFFFu, 64 * 1024);
+  } else if (command & kFlashCe) {
+    flash_.erase(0, flash_.size());
+  } else {
     return;
   }
-  if (command & kFlashCe) flash_.erase(0, flash_.size());
+  writeEnabled_ = false;
 }
 
 }  // namespace freeink::sim::emu

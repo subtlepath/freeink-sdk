@@ -75,6 +75,9 @@ class FlashImage {
   // Replaces the synthesized table with a real partitions.bin.
   bool loadPartitionTable(const std::string& path, std::string* error);
 
+  // An erased chip with nothing on it.
+  void blank(uint32_t size) { data_.assign(size, 0xFF); }
+
   const AppImage& app() const { return app_; }
   const std::vector<Partition>& partitions() const { return partitions_; }
   // Where the app image was placed; also where the app's own partition starts.
