@@ -20,7 +20,7 @@ std::string hex(uint32_t value) {
 
 }  // namespace
 
-Bus::Bus(const SocDesc& soc, FlashImage& flash) : soc_(soc), flash_(flash) {
+Bus::Bus(const SocDesc& soc, FlashImage& flash) : soc_(soc), flash_(flash), psram_(soc.psramSize) {
   level1_.resize(kL1Entries);
   mmuTable_.assign(soc_.mmu.entryCount, soc_.mmu.invalidBit);
 
@@ -159,6 +159,27 @@ bool Bus::translate(uint32_t vaddr, uint32_t* paddr) const {
   return true;
 }
 
+bool Bus::translatePsram(uint32_t vaddr, uint32_t* paddr) const {
+  // Both cached windows share one table, so only an address inside a window
+  // has an entry of its own.
+  if (!inRange(soc_.dromCache, vaddr) && !inRange(soc_.iromCache, vaddr)) return false;
+  const uint32_t entry = mmuEntry(mmuIndexFor(vaddr));
+  if ((entry & soc_.mmu.invalidBit) || !(entry & soc_.mmu.typeBit)) return false;
+  const uint32_t offset =
+      (entry & soc_.mmu.valueMask) * soc_.mmu.pageSize + (vaddr & (soc_.mmu.pageSize - 1));
+  if (offset >= psram_.size()) return false;  // a page past the end of the chip
+  *paddr = offset;
+  return true;
+}
+
+uint8_t* Bus::psramAt(uint32_t vaddr, uint32_t length) {
+  uint32_t paddr = 0;
+  if (!translatePsram(vaddr, &paddr)) return nullptr;
+  // Neighbouring pages need not be neighbours in the chip.
+  if (length > soc_.mmu.pageSize - (vaddr & (soc_.mmu.pageSize - 1))) return nullptr;
+  return psram_.bytes() + paddr;
+}
+
 void Bus::setMmuEntry(uint32_t index, uint32_t value) {
   if (index < mmuTable_.size()) mmuTable_[index] = value;
 }
@@ -168,11 +189,23 @@ uint32_t Bus::mmuEntry(uint32_t index) const {
 }
 
 bool Bus::mapFlash(uint32_t vaddr, uint32_t paddr, uint32_t length, std::string* error) {
+  return mapCached(vaddr, paddr, length, 0, error);
+}
+
+bool Bus::mapPsram(uint32_t vaddr, uint32_t paddr, uint32_t length, std::string* error) {
+  if (length > psram_.size() || paddr > psram_.size() - length) {
+    if (error) *error = "PSRAM mapping at " + hex(vaddr) + " is past the end of the chip";
+    return false;
+  }
+  return mapCached(vaddr, paddr, length, soc_.mmu.typeBit, error);
+}
+
+bool Bus::mapCached(uint32_t vaddr, uint32_t paddr, uint32_t length, uint32_t type, std::string* error) {
   const uint32_t pageSize = soc_.mmu.pageSize;
   if ((vaddr & (pageSize - 1)) != (paddr & (pageSize - 1))) {
     if (error) {
       *error = "cannot map " + hex(paddr) + " at " + hex(vaddr) +
-               ": a flash page can only be mapped at the same offset within a page";
+               ": a page can only be mapped at the same offset within a page";
     }
     return false;
   }
@@ -182,10 +215,10 @@ bool Bus::mapFlash(uint32_t vaddr, uint32_t paddr, uint32_t length, std::string*
   for (uint32_t i = 0; i < pages; ++i) {
     const uint32_t index = mmuIndexFor(firstV + i * pageSize);
     if (index >= mmuTable_.size()) {
-      if (error) *error = "flash mapping at " + hex(firstV + i * pageSize) + " is outside the MMU window";
+      if (error) *error = "mapping at " + hex(firstV + i * pageSize) + " is outside the MMU window";
       return false;
     }
-    mmuTable_[index] = (firstP / pageSize) + i;
+    mmuTable_[index] = ((firstP / pageSize) + i) | type;
   }
   return true;
 }
@@ -225,6 +258,12 @@ uint32_t Bus::read32(uint32_t addr) {
     case Kind::FlashCache: {
       uint32_t paddr = 0;
       if (!translate(addr, &paddr)) {
+        if (const uint8_t* ram = psramAt(addr, 4)) {
+          uint32_t value;
+          std::memcpy(&value, ram, 4);
+          return value;
+        }
+        if (psramAt(addr, 1)) break;  // straddles an MMU page: fall through to the byte path
         raise(FaultKind::MmuInvalid, addr, "load from unmapped flash page at " + describe(addr));
         return 0;
       }
@@ -291,7 +330,12 @@ void Bus::write32(uint32_t addr, uint32_t value) {
       page->device->write((addr - page->deviceBase) & ~3u, value, 0xFFFFFFFFu);
       return;
     case Kind::FlashCache:
-      // The cached windows are read-only on hardware: a store there is a
+      if (uint8_t* ram = psramAt(addr, 4)) {
+        std::memcpy(ram, &value, 4);
+        return;
+      }
+      if (psramAt(addr, 1)) break;  // straddles an MMU page: fall through to the byte path
+      // Flash pages are read-only on hardware: a store there is a
       // firmware bug (a const pointer written through), and silently dropping
       // it would hide exactly the bug worth finding.
       raise(FaultKind::Unmapped, addr, "store to read-only flash-mapped memory at " + describe(addr));
@@ -338,6 +382,12 @@ void Bus::write8(uint32_t addr, uint8_t value) {
     raise(FaultKind::Unmapped, addr, "store to unmapped " + describe(addr));
     return;
   }
+  if (page->kind == Kind::FlashCache) {
+    if (uint8_t* ram = psramAt(addr, 1)) {
+      *ram = value;
+      return;
+    }
+  }
   write32(addr & ~3u, (read32(addr & ~3u) & ~(0xFFu << ((addr & 3) * 8))) |
                           (static_cast<uint32_t>(value) << ((addr & 3) * 8)));
 }
@@ -353,7 +403,7 @@ const uint8_t* Bus::hostRead(uint32_t addr, uint32_t length) {
   }
   if (page->kind == Kind::FlashCache) {
     uint32_t paddr = 0;
-    if (!translate(addr, &paddr)) return nullptr;
+    if (!translate(addr, &paddr)) return psramAt(addr, length);
     // Only within one 64 KB flash page is the mapping contiguous.
     const uint32_t pageRemaining = soc_.mmu.pageSize - (addr & (soc_.mmu.pageSize - 1));
     if (length > pageRemaining) return nullptr;
@@ -365,8 +415,8 @@ const uint8_t* Bus::hostRead(uint32_t addr, uint32_t length) {
 
 uint8_t* Bus::hostWrite(uint32_t addr, uint32_t length) {
   Page* page = pageFor(addr);
+  if (page && page->kind == Kind::FlashCache) return psramAt(addr, length);
   if (!page || page->kind != Kind::Ram) return nullptr;
-  (void)length;
   return page->host + (addr & (kPageSize - 1));
 }
 
@@ -414,6 +464,9 @@ std::string Bus::describe(uint32_t addr) const {
         const char* window = inRange(soc_.iromCache, addr) ? "IROM" : "DROM";
         if (mapped) {
           std::snprintf(buf, sizeof(buf), "%s %s (MMU page %u -> flash 0x%06X)", window, hex(addr).c_str(),
+                        index, paddr);
+        } else if (translatePsram(addr, &paddr)) {
+          std::snprintf(buf, sizeof(buf), "%s %s (MMU page %u -> PSRAM 0x%06X)", window, hex(addr).c_str(),
                         index, paddr);
         } else {
           std::snprintf(buf, sizeof(buf), "%s %s (MMU page %u is not mapped)", window, hex(addr).c_str(), index);

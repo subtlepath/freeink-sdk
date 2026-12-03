@@ -61,6 +61,7 @@ constexpr SocDesc kEsp32C3 = {
     /*ledc*/ 0x60019000,
     /*usbSerialJtag*/ 0x60043000,
     /*saradc*/ 0x60040000,
+    /*sha*/ 0x6003B000,
     /*systimerIntSource*/ 0x094 / 4,   // ETS_SYSTIMER_TARGET0_INTR_SOURCE = 37
     /*fromCpuIntSource*/ 0x0C8 / 4,    // ETS_FROM_CPU_INTR0_SOURCE = 50
     /*gpioIntSource*/ 16,              // ETS_GPIO_INTR_SOURCE
@@ -148,13 +149,14 @@ constexpr SocDesc kEsp32S3 = {
     /*ledc*/ 0x60019000,
     /*usbSerialJtag*/ 0x60038000,
     /*saradc*/ 0x60040000,
+    /*sha*/ 0x6003B000,
     /*systimerIntSource*/ 0x0E4 / 4,   // ETS_SYSTIMER_TARGET0_EDGE_INTR_SOURCE = 57
     /*fromCpuIntSource*/ 0x13C / 4,    // ETS_FROM_CPU_INTR0_SOURCE = 79
     /*gpioIntSource*/ 16,              // ETS_GPIO_INTR_SOURCE
-    /*i2c0IntSource*/ 40,              // ETS_I2C_EXT0_INTR_SOURCE
-    /*i2c1IntSource*/ 41,              // ETS_I2C_EXT1_INTR_SOURCE
-    /*spi2IntSource*/ 22,              // ETS_SPI2_INTR_SOURCE
-    /*spi3IntSource*/ 23,              // ETS_SPI3_INTR_SOURCE
+    /*i2c0IntSource*/ 42,              // ETS_I2C_EXT0_INTR_SOURCE
+    /*i2c1IntSource*/ 43,              // ETS_I2C_EXT1_INTR_SOURCE
+    /*spi2IntSource*/ 21,              // ETS_SPI2_INTR_SOURCE
+    /*spi3IntSource*/ 22,              // ETS_SPI3_INTR_SOURCE
     /*dmaInIntSource*/ 66,             // ETS_DMA_IN_CH0_INTR_SOURCE
     /*dmaOutIntSource*/ 71,            // ETS_DMA_OUT_CH0_INTR_SOURCE
     /*dmaChannels*/ 5,
@@ -168,8 +170,7 @@ constexpr SocDesc kEsp32S3 = {
     /*sdmmc*/ 0x60028000,
     /*sdmmcIntSource*/ 30,  // ETS_SDIO_HOST_INTR_SOURCE
     /*gdma*/ 0x6003F000,
-    // SOC_EXTRAM_DATA_LOW. The X4 Pro fits 8 MB of octal PSRAM; the X4 Classic
-    // fits none, and its firmware reports the chip missing and carries on.
+    // SOC_EXTRAM_DATA_LOW. The S3 boards here fit 8 MB of octal PSRAM.
     /*psramCache*/ 0x3C000000,
     /*psramSize*/ 8u * 1024 * 1024,
     /*analogMaster*/ 0x6000E000,

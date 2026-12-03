@@ -178,6 +178,7 @@ For the board-profile and display-probe regression test, follow the
 ```sh
 sh tools/simulator/test/run.sh           # firmware built from source
 sh tools/simulator/test/run-emulator.sh  # a device-ready firmware image
+sh tools/simulator/test/run-emulator-units.sh  # the emulated CPU, PSRAM, SHA and inflate
 ```
 
 The first builds the simulator daemon and a demo firmware for the Xteink X4
@@ -192,8 +193,10 @@ breakpoints, flash MMU translation, and the daemon integration. Its fixture is a
 small ESP32-C3 image the suite assembles itself, so it needs no vendor firmware;
 set `FSIM_TEST_IMAGE` to add a boot check against a real one.
 
-Both need a C++17 compiler and Python 3; SDL2 is optional and the suites run
-headless without it.
+The third checks PSRAM detection, MMU mapping and accesses of every width.
+
+All three need a C++17 compiler, and the first two also need Python 3; SDL2 is
+optional and the suites run headless without it.
 
 Unlike the other suites, these run production firmware end to end against a
 modelled device — see [the simulator guide](simulator.md) for what they do and

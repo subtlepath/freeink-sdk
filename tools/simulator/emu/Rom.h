@@ -21,6 +21,7 @@
 // `esp_rom_spiflash_erase_block` (0x40000148) is not implemented". Adding one
 // is a table entry.
 
+#include "Inflate.h"
 #include "Cpu.h"
 
 #include <cstdint>
@@ -119,6 +120,10 @@ class Rom {
   // dereference a few hundred instructions later, in the caller's printf.
   uint32_t internString(const std::string& text);
 
+  // Decompressions in progress, by the address of the firmware's own state
+  // struct. The struct is the firmware's to place; what is in it is the ROM's.
+  std::unordered_map<uint32_t, Inflate>& inflates() { return inflates_; }
+
   // Where the ROM-owned structures were put, and the MAC inside them.
   uint32_t romScratch() const { return romScratch_; }
   uint32_t macAddress() const { return romScratch_ ? romScratch_ + 32 : 0; }
@@ -162,6 +167,7 @@ class Rom {
   std::vector<std::string> missing_;
   std::map<std::string, uint64_t> callCounts_;
   std::map<uint16_t, uint8_t> analog_;
+  std::unordered_map<uint32_t, Inflate> inflates_;
   uint32_t cpuMhz_ = 160;
   uint32_t romScratch_ = 0;
   uint32_t random_ = 1;

@@ -20,6 +20,7 @@
 //     a firmware bug reads as a firmware bug rather than as the emulator dying.
 
 #include "Image.h"
+#include "Psram.h"
 #include "Soc.h"
 
 #include <cstdint>
@@ -59,6 +60,7 @@ class Bus {
 
   const SocDesc& soc() const { return soc_; }
   FlashImage& flash() { return flash_; }
+  OctalPsram& psram() { return psram_; }
 
   // ── Wiring ─────────────────────────────────────────────────────────────────
   // Devices are owned by the bus so peripheral lifetimes match the machine's.
@@ -90,11 +92,18 @@ class Bus {
   // Maps `length` bytes of flash at `paddr` to `vaddr`, as the bootloader does
   // for the app's cached segments. Both must be 64 KB aligned in their low bits.
   bool mapFlash(uint32_t vaddr, uint32_t paddr, uint32_t length, std::string* error);
+  // The same for PSRAM. False when the chip has none, or not that much of it.
+  bool mapPsram(uint32_t vaddr, uint32_t paddr, uint32_t length, std::string* error);
   void setMmuEntry(uint32_t index, uint32_t value);
   uint32_t mmuEntry(uint32_t index) const;
   uint32_t mmuEntryCount() const { return soc_.mmu.entryCount; }
-  // vaddr -> flash offset, or false when the page is not mapped.
+  // vaddr -> flash offset, or false when the page is not mapped to flash.
   bool translate(uint32_t vaddr, uint32_t* paddr) const;
+  // The PSRAM behind `length` bytes at `vaddr`, or nullptr when they are not
+  // all in one MMU page mapped to PSRAM.
+  uint8_t* psramAt(uint32_t vaddr, uint32_t length);
+  // vaddr -> PSRAM offset, or false when the page is not mapped to PSRAM.
+  bool translatePsram(uint32_t vaddr, uint32_t* paddr) const;
 
   // ── Faults ─────────────────────────────────────────────────────────────────
   bool faulted() const { return fault_.kind != FaultKind::None; }
@@ -148,9 +157,11 @@ class Bus {
   const Page* pageFor(uint32_t addr) const;
   void mapPages(uint32_t base, uint32_t size, const Page& prototype, bool ramWalk);
   uint32_t mmuIndexFor(uint32_t vaddr) const;
+  bool mapCached(uint32_t vaddr, uint32_t paddr, uint32_t length, uint32_t type, std::string* error);
 
   const SocDesc& soc_;
   FlashImage& flash_;
+  OctalPsram psram_;
   // Sparse first level: 1 MB per entry, allocated on demand, so the table costs
   // a few pages rather than 8 MB of empty Page structs.
   std::vector<std::unique_ptr<Page[]>> level1_;

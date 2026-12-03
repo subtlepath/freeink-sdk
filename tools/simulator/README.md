@@ -40,7 +40,7 @@ browser reading a FAT32 card built from a host directory, and the keys.
 
 Both architectures run: RISC-V for the X3 and X4, Xtensa LX7 — register windows,
 both cores — for the X4 Pro and X4 Classic. Waveform physics, the FAT layer's
-fragmentation and PSRAM are not modelled — see the guide's limits tables before
+fragmentation and PSRAM timing are not modelled — see the guide's limits tables before
 trusting a green run.
 
 For a firmware that boots and then sits there, `freeink-emu boot <image>

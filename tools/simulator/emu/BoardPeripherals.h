@@ -169,8 +169,8 @@ class GdmaDevice : public GenericPeripheral {
     uint32_t outLink = 0;
     uint32_t inPeri = 0x3F;
     uint32_t outPeri = 0x3F;
-    uint32_t intRaw = 0;
-    uint32_t intEna = 0;
+    uint32_t intRaw[2] = {};  // receive, transmit; the C3 uses only the first
+    uint32_t intEna[2] = {};
     uint32_t inEofDesc = 0;
     uint32_t outEofDesc = 0;
   };
@@ -179,11 +179,29 @@ class GdmaDevice : public GenericPeripheral {
   // internal-RAM base the rest of the way.
   uint32_t descriptorAddress(uint32_t link) const;
   void refreshInterrupt(int channel);
+  bool splitInterrupts() const { return soc_.dmaOutIntSource != soc_.dmaInIntSource; }
 
   const SocDesc& soc_;
   Bus& bus_;
   InterruptMatrixDevice* matrix_;
   std::vector<Channel> channels_;
+};
+
+// ── SHA accelerator ──────────────────────────────────────────────────────────
+// mbedTLS hashes through this rather than in software, and ESP-IDF aborts on an
+// all-zero digest, so a firmware that hashes anything needs a real answer.
+class ShaDevice : public GenericPeripheral {
+ public:
+  ShaDevice(uint32_t base, GdmaDevice* dma);
+
+  uint32_t read(uint32_t offset) override;
+  void write(uint32_t offset, uint32_t value, uint32_t mask) override;
+
+ private:
+  GdmaDevice* dma_;
+  // The digest and message registers, as the bytes the firmware sees.
+  uint8_t state_[64] = {};
+  uint8_t message_[128] = {};
 };
 
 // ── SPI master ───────────────────────────────────────────────────────────────

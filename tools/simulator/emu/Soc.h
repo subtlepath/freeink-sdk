@@ -115,6 +115,7 @@ struct SocDesc {
   uint32_t ledc;
   uint32_t usbSerialJtag;
   uint32_t saradc;
+  uint32_t sha;  // DR_REG_SHA_BASE
 
   // Where things sit in the interrupt matrix. A peripheral's slot is its map
   // register's offset divided by four, and the numbering is renumbered on

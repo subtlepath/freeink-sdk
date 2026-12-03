@@ -40,7 +40,7 @@ std::vector<NamedBlock> namedBlocks(const SocDesc& soc) {
       {soc.system, "SYSTEM"},       {soc.extmem, "EXTMEM"},
       {soc.apbCtrl, "APB_CTRL"},    {soc.ledc, "LEDC"},
       {soc.sdmmc, "SDMMC"},         {soc.gdma, "GDMA"},
-      {soc.usbSerialJtag, "USB_SERIAL_JTAG"},
+      {soc.usbSerialJtag, "USB_SERIAL_JTAG"}, {soc.sha, "SHA"},
   };
   blocks.erase(std::remove_if(blocks.begin(), blocks.end(), [](const NamedBlock& b) { return b.base == 0; }),
                blocks.end());
@@ -278,6 +278,11 @@ void EmuMachine::attachPeripherals() {
     gdma_ = device.get();
     replaceRecording(soc_->gdma, gdma_);
     bus_->attach(soc_->gdma, 0x1000, std::move(device));
+  }
+  {
+    auto device = std::make_unique<ShaDevice>(soc_->sha, gdma_);
+    replaceRecording(soc_->sha, device.get());
+    bus_->attach(soc_->sha, 0x1000, std::move(device));
   }
   {
     auto device = std::make_unique<I2cMasterDevice>("I2C0", soc_->i2c0, 0, board_, matrix_,
@@ -626,7 +631,10 @@ std::vector<EmuMachine::Task> EmuMachine::tasks() const {
   constexpr uint32_t kMaxPriority = 32;  // configMAX_PRIORITIES in IDF is 25
 
   const std::vector<Bus::RamRange> regions = bus_->ramRegions();
-  auto inRam = [&regions](uint32_t address) {
+  auto inRam = [this, &regions](uint32_t address) {
+    // A firmware short of internal memory puts task stacks in PSRAM.
+    uint32_t offset = 0;
+    if (bus_->translatePsram(address, &offset)) return true;
     for (const Bus::RamRange& region : regions) {
       if (address >= region.base && address - region.base < region.size) return true;
     }

@@ -2,6 +2,8 @@
 
 #include "BoardPeripherals.h"
 
+#include "Sha.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -123,31 +125,32 @@ constexpr uint32_t kSpiUserAddr = 1u << 30;
 constexpr uint32_t kSpiUserMiso = 1u << 28;
 constexpr uint32_t kSpiUserMosi = 1u << 27;
 constexpr uint32_t kSpiIntTransDone = 1u << 12;
-constexpr uint32_t kSpiDmaConfTxEna = 1u << 21;
-constexpr uint32_t kSpiDmaConfRxEna = 1u << 20;
+constexpr uint32_t kSpiDmaConfTxEna = 1u << 28;
+constexpr uint32_t kSpiDmaConfRxEna = 1u << 27;
 
 // ── GDMA register map ────────────────────────────────────────────────────────
-constexpr uint32_t kGdmaIntRawCh0 = 0x0000;
-constexpr uint32_t kGdmaIntStCh0 = 0x0004;
-constexpr uint32_t kGdmaIntEnaCh0 = 0x0008;
-constexpr uint32_t kGdmaIntClrCh0 = 0x000C;
-constexpr uint32_t kGdmaIntStride = 0x0010;
-constexpr uint32_t kGdmaChannelBase = 0x0070;
+// The C3 gathers every channel's interrupt registers at the front, one set for
+// both directions. The S3 gives each direction its own, inside the channel.
+struct GdmaLayout {
+  uint32_t interrupts[2];    // receive, transmit: RAW, then ST, ENA and CLR
+  uint32_t interruptStride;  // from one channel's to the next
+  uint32_t inLink, inSucEofDesc, inPeriSel;
+  uint32_t outLink, outEofDesc, outPeriSel;
+  uint32_t outDone, outEof;  // interrupt bits; the receive ones agree
+};
+constexpr GdmaLayout kGdmaC3 = {{0x00, 0x00}, 0x10, 0x80, 0x88, 0xA0, 0xE0, 0xE8, 0x100, 1u << 3, 1u << 4};
+constexpr GdmaLayout kGdmaS3 = {{0x08, 0x68}, 0xC0, 0x20, 0x28, 0x48, 0x80, 0x88, 0xA8, 1u << 0, 1u << 1};
 constexpr uint32_t kGdmaChannelStride = 0x00C0;
-constexpr uint32_t kGdmaInLink = 0x0010;      // within the channel block
-constexpr uint32_t kGdmaInSucEofDesc = 0x0018;
-constexpr uint32_t kGdmaInPeriSel = 0x0030;
-constexpr uint32_t kGdmaOutLink = 0x0070;
-constexpr uint32_t kGdmaOutEofDesc = 0x0078;
-constexpr uint32_t kGdmaOutPeriSel = 0x0090;
+
+const GdmaLayout& gdmaLayout(const SocDesc& soc) {
+  return soc.dmaOutIntSource != soc.dmaInIntSource ? kGdmaS3 : kGdmaC3;
+}
 constexpr uint32_t kGdmaLinkAddrMask = 0x000FFFFF;
 constexpr uint32_t kGdmaDescriptorBase = 0x3FC00000;
 
 // GDMA_INT_RAW bits, per channel.
 constexpr uint32_t kGdmaIntInDone = 1u << 0;
 constexpr uint32_t kGdmaIntInSucEof = 1u << 1;
-constexpr uint32_t kGdmaIntOutDone = 1u << 3;
-constexpr uint32_t kGdmaIntOutEof = 1u << 4;
 
 // A DMA descriptor: size, how much of it is valid, the end-of-list flag and
 // who owns it, then the buffer and the next entry.
@@ -608,13 +611,11 @@ uint32_t GdmaDevice::descriptorAddress(uint32_t link) const {
 void GdmaDevice::refreshInterrupt(int channel) {
   if (!matrix_ || channel < 0 || channel >= static_cast<int>(channels_.size())) return;
   const Channel& state = channels_[channel];
-  const bool active = (state.intRaw & state.intEna) != 0;
-  // The C3 gives a channel one slot for both directions; the S3 splits them,
-  // and a driver may have allocated either. Raising both is harmless — an
-  // unrouted source goes nowhere — and covers both parts with one rule.
-  matrix_->setPeripheralInterrupt(static_cast<int>(soc_.dmaInIntSource) + channel, active);
-  if (soc_.dmaOutIntSource != soc_.dmaInIntSource) {
-    matrix_->setPeripheralInterrupt(static_cast<int>(soc_.dmaOutIntSource) + channel, active);
+  matrix_->setPeripheralInterrupt(static_cast<int>(soc_.dmaInIntSource) + channel,
+                                  (state.intRaw[0] & state.intEna[0]) != 0);
+  if (splitInterrupts()) {
+    matrix_->setPeripheralInterrupt(static_cast<int>(soc_.dmaOutIntSource) + channel,
+                                    (state.intRaw[1] & state.intEna[1]) != 0);
   }
 }
 
@@ -697,26 +698,30 @@ size_t GdmaDevice::scatter(int channel, const uint8_t* data, size_t length) {
 
 void GdmaDevice::signalTxEof(int channel) {
   if (channel < 0 || channel >= static_cast<int>(channels_.size())) return;
-  channels_[channel].intRaw |= kGdmaIntOutEof | kGdmaIntOutDone;
+  const GdmaLayout& layout = gdmaLayout(soc_);
+  channels_[channel].intRaw[splitInterrupts() ? 1 : 0] |= layout.outEof | layout.outDone;
   refreshInterrupt(channel);
 }
 
 void GdmaDevice::signalRxEof(int channel) {
   if (channel < 0 || channel >= static_cast<int>(channels_.size())) return;
-  channels_[channel].intRaw |= kGdmaIntInSucEof | kGdmaIntInDone;
+  channels_[channel].intRaw[0] |= kGdmaIntInSucEof | kGdmaIntInDone;
   refreshInterrupt(channel);
 }
 
 uint32_t GdmaDevice::read(uint32_t offset) {
-  for (size_t index = 0; index < channels_.size(); ++index) {
-    const uint32_t base = kGdmaIntRawCh0 + static_cast<uint32_t>(index) * kGdmaIntStride;
-    if (offset == base) return channels_[index].intRaw;
-    if (offset == base + (kGdmaIntStCh0 - kGdmaIntRawCh0)) return channels_[index].intRaw & channels_[index].intEna;
-    if (offset == base + (kGdmaIntEnaCh0 - kGdmaIntRawCh0)) return channels_[index].intEna;
-
-    const uint32_t channel = kGdmaChannelBase + static_cast<uint32_t>(index) * kGdmaChannelStride;
-    if (offset == channel + kGdmaInSucEofDesc) return channels_[index].inEofDesc;
-    if (offset == channel + kGdmaOutEofDesc) return channels_[index].outEofDesc;
+  const GdmaLayout& layout = gdmaLayout(soc_);
+  for (uint32_t index = 0; index < channels_.size(); ++index) {
+    const Channel& state = channels_[index];
+    for (int way = 0; way < (splitInterrupts() ? 2 : 1); ++way) {
+      const uint32_t base = layout.interrupts[way] + index * layout.interruptStride;
+      if (offset == base) return state.intRaw[way];
+      if (offset == base + 4) return state.intRaw[way] & state.intEna[way];
+      if (offset == base + 8) return state.intEna[way];
+    }
+    const uint32_t channel = index * kGdmaChannelStride;
+    if (offset == channel + layout.inSucEofDesc) return state.inEofDesc;
+    if (offset == channel + layout.outEofDesc) return state.outEofDesc;
   }
   return GenericPeripheral::read(offset);
 }
@@ -724,36 +729,83 @@ uint32_t GdmaDevice::read(uint32_t offset) {
 void GdmaDevice::write(uint32_t offset, uint32_t value, uint32_t mask) {
   GenericPeripheral::write(offset, value, mask);
   const uint32_t masked = value & mask;
-  for (size_t index = 0; index < channels_.size(); ++index) {
-    const uint32_t base = kGdmaIntRawCh0 + static_cast<uint32_t>(index) * kGdmaIntStride;
-    if (offset == base + (kGdmaIntEnaCh0 - kGdmaIntRawCh0)) {
-      channels_[index].intEna = masked;
+  const GdmaLayout& layout = gdmaLayout(soc_);
+  for (uint32_t index = 0; index < channels_.size(); ++index) {
+    Channel& state = channels_[index];
+    for (int way = 0; way < (splitInterrupts() ? 2 : 1); ++way) {
+      const uint32_t base = layout.interrupts[way] + index * layout.interruptStride;
+      if (offset != base + 8 && offset != base + 12) continue;
+      if (offset == base + 8) state.intEna[way] = masked;
+      else state.intRaw[way] &= ~masked;
       refreshInterrupt(static_cast<int>(index));
       return;
     }
-    if (offset == base + (kGdmaIntClrCh0 - kGdmaIntRawCh0)) {
-      channels_[index].intRaw &= ~masked;
-      refreshInterrupt(static_cast<int>(index));
-      return;
-    }
+    const uint32_t channel = index * kGdmaChannelStride;
+    if (offset == channel + layout.inLink) state.inLink = masked;
+    else if (offset == channel + layout.outLink) state.outLink = masked;
+    else if (offset == channel + layout.inPeriSel) state.inPeri = masked;
+    else if (offset == channel + layout.outPeriSel) state.outPeri = masked;
+    else continue;
+    return;
+  }
+}
 
-    const uint32_t channel = kGdmaChannelBase + static_cast<uint32_t>(index) * kGdmaChannelStride;
-    if (offset == channel + kGdmaInLink) {
-      channels_[index].inLink = masked;
-      return;
-    }
-    if (offset == channel + kGdmaOutLink) {
-      channels_[index].outLink = masked;
-      return;
-    }
-    if (offset == channel + kGdmaInPeriSel) {
-      channels_[index].inPeri = masked;
-      return;
-    }
-    if (offset == channel + kGdmaOutPeriSel) {
-      channels_[index].outPeri = masked;
-      return;
-    }
+// ── SHA accelerator ──────────────────────────────────────────────────────────
+
+namespace {
+constexpr uint32_t kShaMode = 0x00;
+constexpr uint32_t kShaBlockNum = 0x0C;
+constexpr uint32_t kShaStart = 0x10;
+constexpr uint32_t kShaContinue = 0x14;
+constexpr uint32_t kShaBusy = 0x18;
+constexpr uint32_t kShaDmaStart = 0x1C;
+constexpr uint32_t kShaDmaContinue = 0x20;
+constexpr uint32_t kShaDigest = 0x40;
+constexpr uint32_t kShaMessage = 0x80;
+constexpr int kShaDmaPeripheral = 7;  // SOC_GDMA_TRIG_PERIPH_SHA0
+
+void mergeWord(uint8_t* at, uint32_t value, uint32_t mask) {
+  uint32_t old;
+  std::memcpy(&old, at, 4);
+  old = (old & ~mask) | (value & mask);
+  std::memcpy(at, &old, 4);
+}
+}  // namespace
+
+ShaDevice::ShaDevice(uint32_t base, GdmaDevice* dma) : GenericPeripheral("SHA", base, 0x1000), dma_(dma) {}
+
+uint32_t ShaDevice::read(uint32_t offset) {
+  uint32_t value = 0;
+  if (offset >= kShaDigest && offset < kShaDigest + sizeof(state_)) {
+    std::memcpy(&value, state_ + (offset - kShaDigest), 4);
+    return value;
+  }
+  if (offset == kShaBusy) return 0;  // every block completes within the write that started it
+  return GenericPeripheral::read(offset);
+}
+
+void ShaDevice::write(uint32_t offset, uint32_t value, uint32_t mask) {
+  if (offset >= kShaDigest && offset < kShaDigest + sizeof(state_)) {
+    mergeWord(state_ + (offset - kShaDigest), value, mask);
+    return;
+  }
+  if (offset >= kShaMessage && offset < kShaMessage + sizeof(message_)) {
+    mergeWord(message_ + (offset - kShaMessage), value, mask);
+    return;
+  }
+  GenericPeripheral::write(offset, value, mask);
+  if (!(value & mask & 1)) return;
+
+  const uint32_t mode = GenericPeripheral::read(kShaMode) & 7;
+  if (offset == kShaStart || offset == kShaDmaStart) shaInit(mode, state_);
+  if (offset == kShaStart || offset == kShaContinue) shaBlock(mode, state_, message_);
+  if (offset == kShaDmaStart || offset == kShaDmaContinue) {
+    const int channel = dma_ ? dma_->channelForTx(kShaDmaPeripheral) : -1;
+    if (channel < 0) return;
+    const size_t size = shaBlockBytes(mode);
+    const std::vector<uint8_t> data = dma_->gather(channel, GenericPeripheral::read(kShaBlockNum) * size);
+    for (size_t at = 0; at + size <= data.size(); at += size) shaBlock(mode, state_, data.data() + at);
+    dma_->signalTxEof(channel);
   }
 }
 
@@ -1040,8 +1092,9 @@ void SdmmcHostDevice::runCommand(uint32_t command) {
   if (!answered) {
     // Nothing in the slot, or a command this card does not implement. A
     // response timeout is what the host reports, and what the driver's own
-    // "no card" path is written against.
-    raise(kSdIntCmdDone | kSdIntResponseTimeout);
+    // "no card" path is written against — but only for a command that has a
+    // response to wait for: a reset sent to an empty slot simply completes.
+    raise(kSdIntCmdDone | ((command & kSdCmdResponseExpected) ? kSdIntResponseTimeout : 0));
     return;
   }
   raise(kSdIntCmdDone);

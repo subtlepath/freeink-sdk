@@ -222,13 +222,30 @@ void Rom::registerFlashHandlers() {
   for (const char* name : {"esp_rom_opiflash_pin_config", "esp_rom_opiflash_mode_reset",
                            "esp_rom_opiflash_soft_reset", "esp_rom_opiflash_wait_idle",
                            "esp_rom_opiflash_wren", "esp_rom_opiflash_cache_mode_config",
-                           "esp_rom_opiflash_legacy_driver_init", "esp_rom_opiflash_exec_cmd",
+                           "esp_rom_opiflash_legacy_driver_init",
                            "esp_rom_opiflash_exit_continuous_read_mode",
                            "esp_rom_spi_set_op_mode", "esp_rom_spi_set_dtr_swap_mode",
                            "esp_rom_spi_set_address_bit_len", "esp_rom_spi_cmd_config",
                            "esp_rom_spi_cmd_start", "esp_rom_opiflash_set_required_regs"}) {
     bind(name, [](Rom&, Cpu& cpu) { cpu.setReturn(kOk); });
   }
+  // One raw transaction, on whichever chip select the caller names: CS0 is the
+  // flash, where the calls above already cover what firmware does, and CS1 is
+  // the PSRAM. This is how the firmware finds out that it has any.
+  bind("esp_rom_opiflash_exec_cmd", [](Rom& rom, Cpu& cpu) {
+    const uint32_t txAddress = cpu.arg(7), rxAddress = cpu.arg(9);
+    const bool psramSelected = (cpu.arg(11) & 2) != 0;
+    if (psramSelected) {
+      // The controller's data buffer is 64 bytes, so no transaction is longer.
+      uint8_t tx[64] = {}, rx[64] = {};
+      const size_t txLength = txAddress ? std::min<size_t>((cpu.arg(8) + 7) / 8, sizeof(tx)) : 0;
+      const size_t rxLength = rxAddress ? std::min<size_t>((cpu.arg(10) + 7) / 8, sizeof(rx)) : 0;
+      if (txLength) rom.readBytes(txAddress, tx, txLength);
+      rom.bus().psram().command(cpu.arg(2), cpu.arg(4), tx, txLength, rx, rxLength);
+      if (rxLength) rom.writeBytes(rxAddress, rx, rxLength);
+    }
+    cpu.setReturn(kOk);
+  });
   bind("esp_rom_opiflash_rdsr", [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
   // The same JEDEC id the flash controller answers with, so a driver that
   // probes the chip through the ROM and one that probes it through the

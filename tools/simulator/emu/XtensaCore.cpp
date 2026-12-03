@@ -84,6 +84,7 @@ constexpr uint32_t kB4ConstU[16] = {32768, 65536, 2, 3, 4, 5, 6, 7, 8, 10, 12, 1
 
 int32_t signExtend(uint32_t value, int bits) {
   const uint32_t sign = 1u << (bits - 1);
+  value &= (sign << 1) - 1;  // SEXT passes a whole register, with whatever is above
   return static_cast<int32_t>((value ^ sign) - sign);
 }
 
@@ -654,7 +655,9 @@ bool XtensaCore::stepOnce() {
   }
 
   refreshTimerInterrupts();
-  serviceInterrupt();
+  // Not on the way into ROM: an intercepted routine is one step, and the window
+  // increment it was called with would not survive the handler's own calls.
+  if (!inRange(soc_.rom, pc_)) serviceInterrupt();
   if (halt_ != HaltReason::Running) return false;
 
   // A call into mask ROM is intercepted and run natively — the emulator has no
@@ -769,7 +772,7 @@ int XtensaCore::highestRegister(uint32_t inst) const {
             case 0xA: return top(r, s);                   // SLL
             default: return top3(r, s, t);                // MUL16
           }
-        case 0x2: return op2 >= 0x8 ? top3(r, s, t) : 0;  // multiply/divide vs booleans
+        case 0x2: return op2 >= 0x6 ? top3(r, s, t) : 0;  // SALT, multiply/divide vs booleans
         case 0x3:
           switch (op2) {
             case 0x0:
@@ -1043,7 +1046,6 @@ void XtensaCore::executeWide(uint32_t inst) {
                     const uint32_t returnTo = next;
                     if (n == 0) {
                       setA(0, returnTo);
-                      ps_ &= ~kPsCallInc;
                     } else {
                       ps_ = (ps_ & ~kPsCallInc) | (n << kPsCallIncShift);
                       setA(n * 4, (n << 30) | (returnTo & 0x3FFFFFFFu));
@@ -1157,6 +1159,10 @@ void XtensaCore::executeWide(uint32_t inst) {
                 case 0x2: sar_ = (A(s) & 3) * 8; break;                    // SSA8L
                 case 0x3: sar_ = 32 - (A(s) & 3) * 8; break;               // SSA8B
                 case 0x4: sar_ = s | ((t & 1) << 4); break;                // SSAI
+                // The external registers are the debug and trace modules, which
+                // firmware reads to ask whether a debugger is attached.
+                case 0x6: setA(t, 0); break;                               // RER
+                case 0x7: break;                                           // WER
                 case 0x8: rotateWindow(signExtend(t, 4)); break;           // ROTW
                 case 0xE: {                                                // NSA
                   const int32_t value = static_cast<int32_t>(A(s));
@@ -1406,12 +1412,14 @@ void XtensaCore::executeWide(uint32_t inst) {
           switch (op2) {
             case 0x0: fr_[r] = bus_.read32(A(s) + A(t)); break;   // LSX
             case 0x4: bus_.write32(A(s) + A(t), fr_[r]); break;   // SSX
-            case 0x1:                                             // LSXU
-              fr_[r] = bus_.read32(A(s) + A(t));
+            // The S3's updating forms use the base as it stands and then move
+            // it on; the ESP32's LSXU and LSIU moved it first.
+            case 0x1:                                             // LSXP
+              fr_[r] = bus_.read32(A(s));
               setA(s, A(s) + A(t));
               break;
-            case 0x5:  // SSXU
-              bus_.write32(A(s) + A(t), fr_[r]);
+            case 0x5:  // SSXP
+              bus_.write32(A(s), fr_[r]);
               setA(s, A(s) + A(t));
               break;
             default:
@@ -1481,9 +1489,11 @@ void XtensaCore::executeWide(uint32_t inst) {
                 switch (t) {
                   case 0x0: fr_[r] = fr_[s]; break;                            // MOV.S
                   case 0x1: fr_[r] = fr_[s] & 0x7FFFFFFFu; break;              // ABS.S
-                  case 0x3:  // CONST.S — 0.0, then the powers of two
-                    fr_[r] = s == 0 ? 0u : floatToBits(std::ldexp(1.0f, static_cast<int>(s) - 1));
+                  case 0x3: {  // CONST.S
+                    static const float kConstants[4] = {0.0f, 1.0f, 2.0f, 0.5f};
+                    fr_[r] = floatToBits(kConstants[s & 3]);
                     break;
+                  }
                   case 0x4: setA(r, fr_[s]); break;                            // RFR
                   case 0x5: fr_[r] = A(s); break;                              // WFR
                   case 0x6: fr_[r] = fr_[s] ^ 0x80000000u; break;              // NEG.S
@@ -1594,12 +1604,12 @@ void XtensaCore::executeWide(uint32_t inst) {
       switch (r) {
         case 0x0: fr_[t] = bus_.read32(A(s) + imm8 * 4); break;  // LSI
         case 0x4: bus_.write32(A(s) + imm8 * 4, fr_[t]); break;  // SSI
-        case 0x8:                                                // LSIU
-          fr_[t] = bus_.read32(A(s) + imm8 * 4);
+        case 0x8:                                                // LSIP
+          fr_[t] = bus_.read32(A(s));
           setA(s, A(s) + imm8 * 4);
           break;
-        case 0xC:  // SSIU
-          bus_.write32(A(s) + imm8 * 4, fr_[t]);
+        case 0xC:  // SSIP
+          bus_.write32(A(s), fr_[t]);
           setA(s, A(s) + imm8 * 4);
           break;
         default:
@@ -1618,7 +1628,6 @@ void XtensaCore::executeWide(uint32_t inst) {
       const uint32_t target = ((pc_ + 4) & 0xFFFFFFFCu) + (static_cast<uint32_t>(offset) << 2);
       if (n == 0) {
         setA(0, next);
-        ps_ &= ~kPsCallInc;
       } else {
         ps_ = (ps_ & ~kPsCallInc) | (n << kPsCallIncShift);
         setA(n * 4, (n << 30) | (next & 0x3FFFFFFFu));

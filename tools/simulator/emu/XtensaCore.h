@@ -80,6 +80,8 @@ class XtensaCore final : public Cpu {
   void restoreInterruptMask(uint32_t state) override { ps_ = state; }
   uint32_t interruptEnableMask() const override { return intenable_; }
   void setInterruptEnableMask(uint32_t mask) override { intenable_ = mask; }
+  uint32_t specialRegister(uint32_t which) override { return readSpecial(which); }
+  void setSpecialRegister(uint32_t which, uint32_t value) override { writeSpecial(which, value); }
 
   uint32_t arg(int index) const override;
   void setArg(int index, uint32_t value) override;

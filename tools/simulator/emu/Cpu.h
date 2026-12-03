@@ -69,6 +69,9 @@ class Cpu {
   virtual void restoreInterruptMask(uint32_t /*state*/) {}
   virtual uint32_t interruptEnableMask() const { return 0; }
   virtual void setInterruptEnableMask(uint32_t /*mask*/) {}
+  // Xtensa special registers, for the ROM routines that are one RSR or WSR.
+  virtual uint32_t specialRegister(uint32_t /*which*/) { return 0; }
+  virtual void setSpecialRegister(uint32_t /*which*/, uint32_t /*value*/) {}
 
   // Priority and threshold exist on the C3's matrix and not on the S3's, so
   // they default to doing nothing rather than forcing every core to carry them.

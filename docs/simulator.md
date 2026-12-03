@@ -394,7 +394,7 @@ being plugged in — are the reason `wake` exists.
 |---|---|
 | **ESP32-C3 images** (Xteink X3, X4) | Boot to the firmware's own interface. ROM interception, clock and cache setup, the partition table, heap and system initialisation, FreeRTOS, `setup()`, the I2C peripherals, the card mounted over SPI, and the panel painted from the firmware's own driver. The vendor CrossInk image reaches its home screen, browses the card and responds to its keys. |
 | **ESP32-S3 images** (X4 Pro, X4 Classic) | The same, on both cores, plus the register window spilling through the firmware's handlers, the APP CPU released and checking in, and the card on the native SDMMC host. The vendor X4 Pro image reaches its home screen with the card mounted and read. Its *input* does not land yet: its menu is driven from the GT911, and that firmware probes the digitizer once and never initialises it, so neither `tap` nor its two hardware keys move the selection. `--tasks` shows why it is worth chasing rather than assuming — every task including the vendor's own `ActivityManager` is up and blocked waiting for exactly that. |
-| **PSRAM** | Not modelled. The X4 Pro carries octal PSRAM; its firmware reports the chip missing and carries on without it, which is what that firmware does on a unit that has none. Whatever it would have put there, it does without. |
+| **PSRAM** | 8 MB of octal PSRAM on every ESP32-S3 board: ESP-IDF's driver detects it, maps it and adds it to the heap. Timing is not modelled, so timing calibration always succeeds and PSRAM is as fast as internal RAM. Quad PSRAM is not modelled, nor is copying the firmware into PSRAM to run from there (`CONFIG_SPIRAM_FETCH_INSTRUCTIONS`, `CONFIG_SPIRAM_RODATA`). |
 | **The X4 Pro's fuel gauge** | The CW2017 answers — version, voltage, the soft-reset handshake and the battery profile — but the vendor firmware reads its mode register once and goes no further, so that screen shows 0%. A bundle's `BatteryMonitor` drives the whole sequence and reads a real percentage. |
 | **The watchdogs** | Not modelled. Simulated time only advances when the firmware lets it, so a firmware that stops asking for time is reported as waiting rather than shot — but firmware that *relies* on a watchdog reset to recover waits here instead. |
 | **Radio** | Wi-Fi and Bluetooth initialisation is let through so firmware reaches the rest of its code, but nothing is transmitted or received. A firmware that waits for a network waits forever. |
@@ -753,4 +753,5 @@ tools/simulator/
   examples/demo/              a fixture firmware
   test/run.sh                 the host-bundle regression suite
   test/run-emulator.sh        the device-image regression suite
+  test/run-emulator-units.sh  the emulated CPU, PSRAM, SHA and inflate, without an image
 ```

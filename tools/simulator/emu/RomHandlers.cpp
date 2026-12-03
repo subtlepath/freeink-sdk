@@ -14,6 +14,7 @@
 #include "Rom.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -202,6 +203,36 @@ void Rom::registerHandlers() {
     const std::string needle = rom.readString(cpu.arg(1), 1u << 16);
     const size_t at = haystack.find(needle);
     cpu.setReturn(at == std::string::npos ? 0 : base + static_cast<uint32_t>(at));
+  });
+  bind("strcasestr", [](Rom& rom, Cpu& cpu) {
+    const uint32_t base = cpu.arg(0);
+    std::string haystack = rom.readString(base, 1u << 20);
+    std::string needle = rom.readString(cpu.arg(1), 1u << 16);
+    for (std::string* text : {&haystack, &needle}) {
+      for (char& c : *text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const size_t at = haystack.find(needle);
+    cpu.setReturn(at == std::string::npos ? 0 : base + static_cast<uint32_t>(at));
+  });
+  bind("strtok_r", [](Rom& rom, Cpu& cpu) {
+    const uint32_t saved = cpu.arg(2);
+    uint32_t base = cpu.arg(0) ? cpu.arg(0) : rom.bus().read32(saved);
+    const std::string delimiters = rom.readString(cpu.arg(1), 256);
+    const std::string text = base ? rom.readString(base, 1u << 20) : std::string();
+    const size_t start = text.find_first_not_of(delimiters);
+    if (start == std::string::npos) {
+      rom.bus().write32(saved, 0);
+      cpu.setReturn(0);
+      return;
+    }
+    const size_t end = text.find_first_of(delimiters, start);
+    if (end == std::string::npos) {
+      rom.bus().write32(saved, 0);
+    } else {
+      rom.bus().write8(base + static_cast<uint32_t>(end), 0);
+      rom.bus().write32(saved, base + static_cast<uint32_t>(end) + 1);
+    }
+    cpu.setReturn(base + static_cast<uint32_t>(start));
   });
   bind("atoi", [](Rom& rom, Cpu& cpu) {
     cpu.setReturn(static_cast<uint32_t>(std::atoi(rom.readString(cpu.arg(0), 64).c_str())));
@@ -774,6 +805,12 @@ void Rom::registerHandlers() {
                            "Cache_Freeze_DCache_Enable", "Cache_Freeze_DCache_Disable"}) {
     bind(name, [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
   }
+  for (const char* name : {"rom_Cache_WriteBack_Addr", "rom_Cache_Suspend_ICache", "rom_Cache_Suspend_DCache",
+                           "rom_Cache_Freeze_ICache_Enable", "rom_Cache_Freeze_DCache_Enable",
+                           "Cache_Suspend_ICache_Autoload", "Cache_Resume_ICache_Autoload",
+                           "Cache_Suspend_DCache_Autoload", "Cache_Resume_DCache_Autoload"}) {
+    bind(name, [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
+  }
   bind("Cache_Suspend_ICache", [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
   bind("Cache_Suspend_DCache", [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
   bind("Cache_Resume_ICache", [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
@@ -828,16 +865,13 @@ void Rom::registerHandlers() {
     const uint32_t pageKb = cpu.arg(3) ? cpu.arg(3) : 64;
     const uint32_t pages = cpu.arg(4);
     const bool fixed = cpu.arg(5) != 0;
-    if (external) {
-      // PSRAM is not modelled, and pretending a mapping succeeded would hand
-      // the firmware a window onto nothing.
-      cpu.setReturn(0x200);
-      return;
-    }
     const uint32_t pageBytes = pageKb * 1024;
     for (uint32_t page = 0; page < pages; ++page) {
       const uint32_t source = fixed ? paddr : paddr + page * pageBytes;
-      if (!rom.bus().mapFlash(vaddr + page * pageBytes, source, pageBytes, nullptr)) {
+      const uint32_t target = vaddr + page * pageBytes;
+      const bool mapped = external ? rom.bus().mapPsram(target, source, pageBytes, nullptr)
+                                   : rom.bus().mapFlash(target, source, pageBytes, nullptr);
+      if (!mapped) {
         cpu.setReturn(0x200);
         return;
       }
@@ -906,6 +940,56 @@ void Rom::registerHandlers() {
     const uint8_t old = rom.analogRead(block, reg);
     rom.analogWrite(block, reg, static_cast<uint8_t>((old & ~mask) | ((cpu.arg(5) << lsb) & mask)));
     cpu.setReturn(0);
+  });
+
+  // ── miniz ──────────────────────────────────────────────────────────────────
+  bind("mz_crc32", [](Rom& rom, Cpu& cpu) {
+    const std::vector<uint8_t> data = readBuffer(rom, cpu.arg(1), cpu.arg(1) ? cpu.arg(2) : 0);
+    cpu.setReturn(cpu.arg(1) ? romCrc32Le(cpu.arg(0), data.data(), data.size()) : 0);
+  });
+  // tinfl_decompress(state, in, &in_size, out_start, out, &out_size, flags).
+  // tinfl_init() zeroes the first word of `state`, which is how a new stream
+  // is told apart from the next piece of the current one.
+  bind("tinfl_decompress", [](Rom& rom, Cpu& cpu) {
+    const uint32_t state = cpu.arg(0), inSize = cpu.arg(2), outSize = cpu.arg(5), flags = cpu.arg(6);
+    if (rom.bus().read32(state) == 0) {
+      rom.inflates().erase(state);
+      rom.bus().write32(state, 1);
+    }
+    Inflate& inflate = rom.inflates().try_emplace(state, (flags & 1) != 0).first->second;
+    const std::vector<uint8_t> in = readBuffer(rom, cpu.arg(1), rom.bus().read32(inSize));
+    inflate.feed(in.data(), in.size());
+
+    std::vector<uint8_t> out;
+    const Inflate::Status status = inflate.run(&out, rom.bus().read32(outSize));
+    if (!out.empty()) rom.writeBytes(cpu.arg(4), out.data(), out.size());
+    rom.bus().write32(outSize, static_cast<uint32_t>(out.size()));
+    uint32_t result = static_cast<uint32_t>(-1);  // TINFL_STATUS_FAILED
+    size_t unused = 0;
+    if (status == Inflate::Status::Done || status == Inflate::Status::HasOutput) {
+      unused = std::min(inflate.giveBack(), in.size());
+      result = status == Inflate::Status::Done ? 0 : 2;
+    } else if (status == Inflate::Status::NeedsInput && (flags & 2)) {
+      result = 1;
+    }
+    rom.bus().write32(inSize, static_cast<uint32_t>(in.size() - unused));
+    cpu.setReturn(result);
+  });
+  // The direct return. Jumping back through the buffer is not modelled, so a
+  // firmware that recovers from an error this way does not recover here.
+  bind("setjmp", [](Rom&, Cpu& cpu) { cpu.setReturn(0); });
+
+  // ── Xtensa HAL ─────────────────────────────────────────────────────────────
+  // Numbered as the architecture numbers them: INTERRUPT, INTCLEAR, CCOUNT and
+  // the first of the three CCOMPAREs.
+  bind("xthal_get_interrupt", [](Rom&, Cpu& cpu) { cpu.setReturn(cpu.specialRegister(226)); });
+  bind("xthal_set_intclear", [](Rom&, Cpu& cpu) { cpu.setSpecialRegister(227, cpu.arg(0)); });
+  bind("xthal_get_ccount", [](Rom&, Cpu& cpu) { cpu.setReturn(cpu.specialRegister(234)); });
+  bind("xthal_get_ccompare", [](Rom&, Cpu& cpu) {
+    cpu.setReturn(cpu.arg(0) < 3 ? cpu.specialRegister(240 + cpu.arg(0)) : 0);
+  });
+  bind("xthal_set_ccompare", [](Rom&, Cpu& cpu) {
+    if (cpu.arg(0) < 3) cpu.setSpecialRegister(240 + cpu.arg(0), cpu.arg(1));
   });
 
   // ── Interrupt matrix ───────────────────────────────────────────────────────
