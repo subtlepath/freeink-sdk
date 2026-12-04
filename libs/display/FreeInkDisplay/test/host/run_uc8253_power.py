@@ -46,15 +46,26 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
+  std::vector<uint8_t> oldAtRefresh, fullTransfer, window, cdiBytes, cdiAtRefresh, lut[5];
+  std::vector<unsigned> commands;
   unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
   unsigned resets=0, oldPlaneWrites=0, targetPaints=0;
   bool failRefresh=false;
   uint8_t cdi=0;
-  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
-  void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); if(c == 0x50) cdi=a; data(a); data(b); }
+  void cmd(uint8_t c) {
+    command=c; commands.push_back(c);
+    if(c == 4) ++powerOns;
+    if(c == 0x13) fullTransfer.clear();
+    if(c == 0x12) { ++refreshes; oldAtRefresh = oldPlane; cdiAtRefresh = cdiBytes; }
+  }
+  void cmdData2(uint8_t c, uint8_t a, uint8_t b) {
+    cmd(c); if(c == 0x50) { cdi=a; cdiBytes={a,b}; } data(a); data(b);
+  }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
+    if(command == 0x90) window.assign(p,p+n);
     if(n == 42 || n == 49) {
+      if(command >= 0x20 && command <= 0x24) lut[command-0x20].assign(p,p+n);
       if(command == 0x20) rawRegisters.clear();
       rawRegisters.push_back(command);
       if(command == 0x20) lastBank.assign(p,p+n);
@@ -62,16 +73,19 @@ public:
   }
   void cmdData(uint8_t c, const uint8_t* p, size_t n) { cmd(c); data(p,n); }
   void sendPlaneFlipped(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
+    cmd(c);
     if(c == 0x10) ++oldPlaneWrites;
     (c == 0x10 ? oldPlane : newPlane).assign(p,p+size_t(h)*wb);
   }
   void fillPlane(uint8_t c, uint8_t v, uint16_t h, uint16_t wb) {
+    cmd(c);
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
   void reset(int) { ++resets; }
   bool waitBusy(const char* tag, bool = true) {
     if (!std::strcmp(tag, " X3_BW_TARGET_DRF")) ++targetPaints;
     if (!std::strcmp(tag, " X3_DRF")) {
+      commands.push_back(0x100);
       ++pollingRefreshWaits;
       if (failRefresh) {
         failRefresh = false;
@@ -83,13 +97,20 @@ public:
   void waitRefreshComplete(const char*) { ++interruptWaits; }
   struct Pins { int8_t busy=0; };
   Pins pins() const { return {}; }
-  struct Transaction { void writeBytes(const uint8_t*, size_t) {} void end() {} };
-  Transaction beginTxn() { return {}; }
+  struct Transaction {
+    EpdBus& bus;
+    void writeBytes(const uint8_t* p, size_t n) {
+      if (bus.command == 0x13) bus.fullTransfer.insert(bus.fullTransfer.end(),p,p+n);
+    }
+    void end() {}
+  };
+  Transaction beginTxn() { return {*this}; }
 };
 }
 ''')
     (root / "test.cpp").write_text("""
 #include <cassert>
+#include <algorithm>
 #include <vector>
 #include <iostream>
 #include "driver/Uc8253X3Driver.h"
@@ -114,6 +135,29 @@ int main() {
  assert(bus.cdi == 0xA9);
  assert(bus.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
  assert(bus.powerOns == 1);
+ // A scheduled clean keeps the previous page until BUSY signals completion.
+ const auto oldPage = fb;
+ for (size_t i=0; i<fb.size(); ++i) fb[i] = uint8_t(i / 99 + 3 * i);
+ bus.commands.clear();
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::StockClean,false);
+ const std::vector<unsigned> stock = {0x13,0x50,0x20,0x21,0x22,0x23,0x24,0x12,0x100,
+                                      0x50,0x91,0x90,0x10,0x92};
+ assert(bus.commands == stock && bus.oldAtRefresh == oldPage && bus.oldPlane == fb);
+ assert(bus.window == (std::vector<uint8_t>{0,0,3,0x17,0,0,2,0x0F,1}));
+ assert(bus.cdiBytes == (std::vector<uint8_t>{0xA9,7}) && bus.cdiAtRefresh == bus.cdiBytes);
+ const uint8_t* rows[] = {config.full.vcom,config.full.ww,config.full.bw,config.full.wb,config.full.bb};
+ for (int i=0; i<5; ++i) assert(bus.lut[i] == std::vector<uint8_t>(rows[i], rows[i]+42));
+ assert(bus.fullTransfer.size() == 600 * 99);
+ for (int y=0; y<528; ++y) {
+   assert(std::equal(fb.begin()+99*y,fb.begin()+99*(y+1),bus.fullTransfer.begin()+99*(527-y)));
+ }
+ assert(std::all_of(bus.fullTransfer.begin()+fb.size(),bus.fullTransfer.end(),[](uint8_t b){return b==0xFF;}));
+ // The next ordinary turn diffs from the page committed by GC.
+ fb.front() ^= 0xff;
+ const auto afterClean = bus.oldPlane;
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+ assert(bus.oldAtRefresh == afterClean && bus.oldPlane == fb);
+ assert(bus.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
  assert(bus.cdi == 0x29);
  assert(bus.lastBank == std::vector<uint8_t>(config.fast.vcom, config.fast.vcom + 42));
@@ -153,11 +197,20 @@ int main() {
  const auto targetPaints = bus.targetPaints;
  fb.front() ^= 0xFF;
  bus.failRefresh = true;
- d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::StockClean,false);
  assert(bus.oldPlaneWrites == oldWrites && bus.oldPlane != fb);
- d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::StockClean,false);
  assert(bus.resets == resets + 1 && bus.targetPaints == targetPaints + 1);
  assert(bus.oldPlane == fb && bus.newPlane == fb);
+ d.begin(bus);
+ d.skipInitialResync();
+ bus.commands.clear();
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::StockClean,false);
+ assert(bus.commands != stock && bus.lastBank == std::vector<uint8_t>(config.half.vcom, config.half.vcom+42));
+ d.cleanupGrayscaleBuffers(bus,oldPage.data());
+ bus.commands.clear();
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::StockClean,false);
+ assert(bus.commands != stock && bus.lastBank == std::vector<uint8_t>(config.half.vcom, config.half.vcom+42));
  std::cout << "PASS: UC8253 waveform selection, refresh recovery, power and grayscale\\n";
 }
 """)

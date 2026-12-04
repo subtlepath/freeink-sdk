@@ -11,6 +11,8 @@
 #include "src/driver/Uc8179Driver.h"
 #include "src/driver/Uc8279X4Driver.h"
 #include "src/lut/Ssd1677Luts.h"
+#include "src/lut/Uc8253X3Luts.h"
+#include "src/lut/Uc8279X3Luts.h"
 #include "src/lut/X4ProTextAaLuts.h"
 #include "src/lut/X4ProImageLuts.h"
 #undef private
@@ -171,6 +173,80 @@ static void testFastClean(uint8_t oldCommand, uint8_t refreshCommand, uint8_t mo
   }
   display.releaseBuffers();
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(driver._grayBase);
+}
+
+// Exercise the facade across an ordinary async turn, an interval clean and the next turn.
+// The SSD1677 shadow may be newer than RED, and the two UC panels pad rows differently.
+template <class Driver>
+static void testStockClean(unsigned offset, bool reverse) {
+  constexpr bool ssd = std::is_same_v<Driver, Ssd1677Driver>;
+  constexpr uint8_t oldCmd = ssd ? 0x26 : 0x10;
+  constexpr uint8_t newCmd = ssd ? 0x24 : 0x13;
+  constexpr uint8_t activate = ssd ? 0x20 : 0x12;
+  Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  auto& bus = display._bus;
+  const auto a = frame(11), b = frame(83), c = frame(38);
+  auto draw = [&](const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); };
+  auto checkPlane = [&](const Bytes& wire, const Bytes& page) {
+    assert(wire.size() >= (offset + 480) * 100);
+    for (unsigned y = 0; y < 480; ++y)
+      assert(std::memcmp(&wire[(offset + (reverse ? 479 - y : y)) * 100], &page[y * 100], 100) == 0);
+  };
+
+  draw(a);
+  display.displayBufferStockClean();  // First paint takes the driver's existing clean.
+  assert(lastRegister(bus, ssd ? 0x22 : 0xe5) == (ssd ? 0xd7 : 0x1e));
+  draw(b);
+  display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+  display.waitRefreshComplete();
+  Bytes old = lastPlane(bus, oldCmd);
+  bus.clear();
+  draw(c);
+  display.displayBufferStockClean();
+  unsigned drives = 0;
+  Bytes target;
+  for (const auto& w : bus.writes) {
+    if (w.command == newCmd) target = w.bytes;
+    if (w.command == oldCmd) old = w.bytes;
+    if (w.command == activate) {
+      checkPlane(old, b);
+      checkPlane(target, c);
+      ++drives;
+    }
+  }
+  assert(drives == 1);
+  checkPlane(old, c);
+  if constexpr (ssd) {
+    assert(lastRegister(bus, 0x21) == 0 && lastRegister(bus, 0x22) == 0xcc);
+    const Bytes& lut = lastPlane(bus, 0x32);
+    assert(lut.size() == 105);
+    const uint8_t* rows[] = {lut_x3_bb_full, lut_x3_bw_full, lut_x3_wb_full, lut_x3_ww_full, lut_x3_vcom_full};
+    for (unsigned row = 0; row < 5; ++row) {
+      for (unsigned group = 0; group < 7; ++group) {
+        assert(lut[row * 10 + group] == rows[row][group * 6]);
+        for (unsigned phase = 0; phase < 4; ++phase)
+          assert(lut[50 + group * 5 + phase] == rows[row][group * 6 + 1 + phase]);
+      }
+    }
+  } else {
+    const uint8_t* rows[] = {lut_x3_vcom_full, lut_x3_ww_full, lut_x3_bw_full, lut_x3_wb_full, lut_x3_bb_full};
+    for (unsigned i = 0; i < 5; ++i) {
+      const uint8_t* row = reverse ? rows[i] : kUc8279X3_BwGc[i] + 1;
+      assert(lastPlane(bus, 0x20 + i) == Bytes(row, row + 42));
+    }
+    assert(lastRegister(bus, 0) & 0x20);  // External LUT enabled.
+  }
+  bus.clear();
+  draw(a);
+  display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+  display.waitRefreshComplete();
+  assert(lastRegister(bus, ssd ? 0x22 : 0xe5) == (ssd ? 0xfc : 0x5a));
+  if constexpr (!ssd) assert(!(lastRegister(bus, 0) & 0x20));
+  display.releaseBuffers();
+  if constexpr (!ssd) free(driver._grayBase);
 }
 
 template <class Driver>
@@ -1402,6 +1478,9 @@ int main(int argc, char** argv) {
   testTextAaCharge();
   for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
     BoardConfig::ACTIVE.board = board;
+    testStockClean<Ssd1677Driver>(0, false);
+    testStockClean<Uc8179Driver>(0, true);
+    testStockClean<Uc8279X4Driver>(120, false);
     testOnePassText<Ssd1677Driver>();
     testSsd1677DeferredTextRestore();
     testSsd1677BlackPulseTextRestore();

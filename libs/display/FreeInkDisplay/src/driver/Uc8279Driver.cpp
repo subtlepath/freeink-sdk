@@ -123,6 +123,7 @@ void Uc8279Driver::initController(EpdBus& bus) {
 
 void Uc8279Driver::begin(EpdBus& bus) {
   _pendingRefresh = false;
+  _displayedBwFrame = false;
   _needsRecovery = false;
   _inGrayscaleMode = false;
   _lsbValid = false;
@@ -142,6 +143,11 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
                                 const uint8_t *prev, RefreshMode mode,
                                 bool turnOff) {
   if (_needsRecovery) begin(bus);
+  // A software rebase after grayscale can describe only the B/W projection.
+  // Seed the usual recovery clean when the actual previous B/W page is unknown.
+  if (mode == RefreshMode::StockClean && !_displayedBwFrame) _oldPlaneValid = false;
+  _pendingStockGc = mode == RefreshMode::StockClean && _oldPlaneValid &&
+                    !_forceFullSyncNext && _initialFullsRemaining == 0;
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
   _directGrayPass = false;
@@ -186,7 +192,7 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
     bus.cmd(CMD_DATA_STOP);
   }
   bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
+  bus.cmd(_pendingStockGc ? CMD_PARTIAL_OUT : CMD_DATA_STOP);
 
   // Refresh setup (RE order, FUN_42015786 GC / FUN_4201580a DU): CDI, then the
   // waveform bank. NEITHER B/W path writes E0/E5 — those (0x02/0x5A) belong only
@@ -227,20 +233,20 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     invalidateBaseline();
     return;
   }
-  bus.cmd(CMD_VCOM_DATA_INTERVAL);  // restore the later-refresh CDI (border hold)
-  bus.data(kUc8279X3_CdiLater);
-
-  // Sync the OLD plane with the just-displayed frame so the NEXT refresh (GC or
-  // DU) diffs against the real on-screen content — the core of clean clears and
-  // ghost-free fast page turns. This MUST happen while still inside the PTIN
-  // partial window (before PTOUT): the DTM2 write in displayStart is windowed
-  // (792x528 addressing), so DTM1 must use the same window or the two planes
-  // misalign and the DU diff drives garbage (the new frame never appears — a
-  // full-frame GC hides this because it flashes every pixel regardless).
+  if (_pendingStockGc) {
+    // Stock 0x420157bc re-enters the same cached PTL for the DTM1 copy.
+    bus.cmd(CMD_PARTIAL_IN);
+  } else {
+    bus.cmd(CMD_VCOM_DATA_INTERVAL);
+    bus.data(kUc8279X3_CdiLater);
+  }
+  // Both plane copies use the visible window, even when GC runs outside it.
   bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
+  if (!_pendingStockGc) bus.cmd(CMD_DATA_STOP);
   bus.cmd(CMD_PARTIAL_OUT);
   _oldPlaneValid = true;
+  _displayedBwFrame = true;
+  _lsbValid = false;
   _firstRefresh = false;
   _forceFullSyncNext = false;
   // Spend one unit of the boot initial-full budget per GC refresh, so the first
@@ -267,6 +273,7 @@ void Uc8279Driver::skipInitialResync() {
 }
 
 void Uc8279Driver::deepSleep(EpdBus& bus) {
+  _displayedBwFrame = false;
   _directGrayOnPanel = false;
   _directGrayPass = false;
   _lsbValid = false;
@@ -291,6 +298,7 @@ void Uc8279Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   if (_needsRecovery) return;
   _lsbValid = false;
   if (!lsb) return;
+  _displayedBwFrame = false;
   fullWindowIn(bus);
   bus.sendPlaneFlipped(CMD_DTM1, lsb, _h, _wb);
   bus.cmd(CMD_DATA_STOP);
@@ -313,6 +321,7 @@ void Uc8279Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const 
   // emitted bottom-first so they land on the same gates the full-frame write
   // uses — same idiom as the UC8253 sibling (fixes AA banding).
   const uint8_t ramCmd = (plane == GrayPlane::Lsb) ? CMD_DTM1 : CMD_DTM2;
+  if (plane == GrayPlane::Lsb) _displayedBwFrame = false;
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yEndLogical = static_cast<uint16_t>(yStart + numRows - 1);
   const uint16_t gateYStart = static_cast<uint16_t>((_h - 1) - yEndLogical);
@@ -462,6 +471,7 @@ void Uc8279Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, ui
 }
 
 void Uc8279Driver::cleanupGrayscaleBuffers(EpdBus &bus, const uint8_t *bw) {
+  _displayedBwFrame = false;
   if (_needsRecovery) return;
   _directGrayPass = false;
   if (!bw) {

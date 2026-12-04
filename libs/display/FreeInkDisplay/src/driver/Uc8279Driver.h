@@ -92,9 +92,7 @@ class Uc8279Driver : public PanelDriver {
   bool waitForOperation(EpdBus& bus, const char* label, bool requireAssertion = true);
   // Blocking PON -> DRF -> wait (-> POF) used by the grayscale paths.
   bool triggerGrayRefresh(EpdBus& bus, bool turnOff, const char* label = " 8279_gray_DRF");
-  // Enter the full 792x528 PTL partial window (PTIN + PTL). ALL RAM plane writes
-  // and refreshes must run in this window: normal mode addresses the controller's
-  // 800x600 frame (100-byte rows) and misaligns our 99-byte-row planes.
+  // Enter the visible 792x528 PTL window for 99-byte-row plane writes.
   void fullWindowIn(EpdBus& bus);
 
   uint16_t _w;   // visible width  (792)
@@ -105,6 +103,7 @@ class Uc8279Driver : public PanelDriver {
   bool _isScreenOn = false;
   bool _firstRefresh = true;    // CDI 0x97 on the first refresh after init, 0xD7 after
   bool _oldPlaneValid = false;  // DTM1 holds a real previous frame (differential baseline)
+  bool _displayedBwFrame = false;  // Excludes a host-provided gray rebase or skipped boot sync.
   bool _needsRecovery = false;
   bool _forceFullSyncNext = false;
   // Boot initial-full budget: force GC (strong clear) for this many content
@@ -122,6 +121,7 @@ class Uc8279Driver : public PanelDriver {
 
   // Async split state (see Uc8253X3Driver for the contract).
   bool _pendingRefresh = false;
+  bool _pendingStockGc = false;
   bool _pendingTurnOff = false;
   bool _pendingUsedGc = false;  // this refresh ran the GC bank (spends the budget)
 };

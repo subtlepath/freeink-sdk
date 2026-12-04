@@ -74,6 +74,35 @@ int main() {
   assert(bus.oldPlane == bw && bus.oldPlaneWrites == oldWrites);
   driver.displayFinish(bus, msb.data());
   assert(bus.oldPlane == msb);
+  // V6.3.27 scheduled GC writes the visible window, leaves it for DRF,
+  // then re-enters the cached window to sync OLD after completion.
+  bus.expectWindowAtRefresh = false;
+  bus.commands.clear();
+  assert(driver.displayStart(bus, lsb.data(), nullptr, RefreshMode::StockClean, false));
+  assert(bus.commands == (std::vector<unsigned>{0x91,0x90,0x13,0x92,0x50,0x20,0x21,0x22,0x23,0x24,0x12}));
+  assert(bus.oldPlane == msb && bus.newPlane == lsb && bus.cdi == 0xD7);
+  for (int i = 0; i < 5; ++i)
+    assert(bus.bwLut[i] == std::vector<uint8_t>(kUc8279X3_BwGc[i]+1, kUc8279X3_BwGc[i]+43));
+  bus.commands.clear();
+  driver.displayFinish(bus, lsb.data());
+  assert(bus.commands == (std::vector<unsigned>{0x100,0x91,0x10,0x92}));
+  assert(bus.oldPlane == lsb && !bus.inWindow);
+  bus.expectWindowAtRefresh = true;
+  assert(driver.displayStart(bus, bw.data(), nullptr, RefreshMode::Fast, false));
+  assert(bus.oldPlane == lsb);
+  assert(bus.lastBwBank == std::vector<uint8_t>(kUc8279X3_BwDu[0]+1, kUc8279X3_BwDu[0]+43));
+  driver.displayFinish(bus, bw.data());
+
+  // A failed GC cannot advance OLD. The retry resets the controller and seeds OLD.
+  bus.expectWindowAtRefresh = false;
+  bus.completeRefresh = false;
+  driver.display(bus, msb.data(), nullptr, RefreshMode::StockClean, false);
+  assert(bus.oldPlane == bw && !bus.inWindow);
+  bus.completeRefresh = bus.expectWindowAtRefresh = true;
+  const auto resetsBeforeRetry = bus.resets;
+  assert(driver.displayStart(bus, msb.data(), nullptr, RefreshMode::StockClean, false));
+  assert(bus.resets == resetsBeforeRetry+1 && bus.oldPlane[0] == uint8_t(~msb[0]));
+  driver.displayFinish(bus, msb.data());
   for (bool failBeforeBusy : {false, true}) {
     const auto writes = bus.oldPlaneWrites;
     const auto resets = bus.resets;
@@ -89,5 +118,9 @@ int main() {
     driver.displayFinish(bus, msb.data());
     assert(bus.oldPlane == msb && !bus.inWindow);
   }
+  driver.cleanupGrayscaleBuffers(bus, bw.data());
+  assert(driver.displayStart(bus, msb.data(), nullptr, RefreshMode::StockClean, false));
+  assert(bus.oldPlane[0] == uint8_t(~msb[0]));
+  driver.displayFinish(bus, msb.data());
   std::cout << "PASS: UC8279 waveforms, window ordering, grayscale, wake and BUSY recovery\n";
 }

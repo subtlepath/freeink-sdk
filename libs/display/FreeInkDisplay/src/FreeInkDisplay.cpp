@@ -699,14 +699,25 @@ bool FreeInkDisplay::refreshBusy() {
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
-  displayBufferImpl(mode, turnOffScreen, /*fastClean=*/false);
+  displayBufferImpl(mode, turnOffScreen, CleanMode::None);
 }
 
 void FreeInkDisplay::displayBufferFastClean() {
-  displayBufferImpl(HALF_REFRESH, /*turnOffScreen=*/false, /*fastClean=*/true);
+  displayBufferImpl(HALF_REFRESH, /*turnOffScreen=*/false, CleanMode::Fast);
 }
 
-void FreeInkDisplay::displayBufferImpl(RefreshMode mode, bool turnOffScreen, bool fastClean) {
+void FreeInkDisplay::displayBufferStockClean() {
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic()) {
+    // Apply the usual differential baseline checks, including secondary-buffer release.
+    displayBufferImpl(FAST_REFRESH, false, CleanMode::Stock);
+    return;
+  }
+#endif
+  displayBufferImpl(HALF_REFRESH, /*turnOffScreen=*/false, CleanMode::Stock);
+}
+
+void FreeInkDisplay::displayBufferImpl(RefreshMode mode, bool turnOffScreen, CleanMode clean) {
   cancelGrayscalePass();
   _grayPassFailed = false;
   DisplayPmLock pmLock;
@@ -719,8 +730,27 @@ void FreeInkDisplay::displayBufferImpl(RefreshMode mode, bool turnOffScreen, boo
     mode = HALF_REFRESH;
   }
   const auto paint = [&](const uint8_t* next, const uint8_t* prev, RefreshMode effectiveMode) {
-    if (fastClean && !_inversionDirty) _driver->displayFastClean(_bus, next, prev);
-    else _driver->display(_bus, next, prev, toInternal(effectiveMode), turnOffScreen);
+    if (clean != CleanMode::None && !_inversionDirty) {
+#if FREEINK_DRIVER_UC8253_X3 || FREEINK_DRIVER_UC8279
+      if (clean == CleanMode::Stock && _panelSel == PanelSel::X3) {
+        _driver->display(_bus, next, prev, freeink::RefreshMode::StockClean, turnOffScreen);
+        return;
+      }
+#endif
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+      if (clean == CleanMode::Stock && effectiveMode == FAST_REFRESH) {
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+        // An async SSD1677 turn retains the displayed page in the shadow.
+        if (_shadowValid) prev = _asyncShadow;
+#endif
+        _driver->display(_bus, next, prev, freeink::RefreshMode::StockClean, turnOffScreen);
+        return;
+      }
+#endif
+      _driver->displayFastClean(_bus, next, prev);
+    } else {
+      _driver->display(_bus, next, prev, toInternal(effectiveMode), turnOffScreen);
+    }
   };
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   if (_inverted) invertBytes(frameBuffer, bufferSize);

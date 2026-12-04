@@ -49,18 +49,21 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters, lastBwBank;
+  std::vector<uint8_t> bwLut[5];
+  uint8_t cdi=0;
   std::vector<unsigned> commands;
   unsigned refreshes=0, resets=0, oldPlaneWrites=0;
-  bool inWindow=false, assertBusy=true, completeRefresh=true;
+  bool inWindow=false, assertBusy=true, completeRefresh=true, expectWindowAtRefresh=true;
   void cmd(uint8_t c) {
     command=c;
     commands.push_back(c);
     if(c==0x91) inWindow=true;
     if(c==0x92) inWindow=false;
-    if(c==0x12) { assert(inWindow); ++refreshes; }
+    if(c==0x12) { assert(inWindow == expectWindowAtRefresh); ++refreshes; }
   }
-  void data(uint8_t) {}
+  void data(uint8_t b) { if(command == 0x50) cdi=b; }
   void data(const uint8_t* p, size_t n) {
+    if(command >= 0x20 && command <= 0x24 && n == 42) bwLut[command-0x20].assign(p,p+n);
     if(command == 0x20 && n == 42) lastBwBank.assign(p,p+n);
     if(n == 49) {
       if(command == 0x20) rawRegisters.clear();
@@ -90,7 +93,7 @@ public:
   bool waitBusy(const char*, bool = true) { return true; }
   bool isBusy() const { return assertBusy; }
   bool waitRefreshComplete(const char*, bool busyAsserted) {
-    assert(busyAsserted && inWindow);
+    assert(busyAsserted && inWindow == expectWindowAtRefresh);
     commands.push_back(0x100);
     return completeRefresh;
   }

@@ -19,7 +19,7 @@
 
 namespace freeink {
 
-enum class RefreshMode : uint8_t { Full, Half, Fast, FastClean };
+enum class RefreshMode : uint8_t { Full, Half, Fast, FastClean, StockClean };
 enum class GrayPlane : uint8_t { Lsb, Msb };
 
 struct PanelGeometry {

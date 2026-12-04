@@ -55,7 +55,7 @@ class EpdBus {
   void cmdData(uint8_t c, const uint8_t* p, uint16_t n) { cmd(c); data(p,n); }
   void reset(uint16_t=0) {}
   void waitBusy(const char* =nullptr) { assert(!transaction); ++waits; busyWaitWriteCounts.push_back(writes.size()); }
-  void waitRefreshComplete(const char* =nullptr) { assert(!transaction); ++waits; }
+  bool waitRefreshComplete(const char* =nullptr) { assert(!transaction); ++waits; return true; }
   bool isBusy() const { return false; }
   EpdPins pins() const { return {}; }
   void setBusyWaitHooks(void (*)(), void (*)()) {}

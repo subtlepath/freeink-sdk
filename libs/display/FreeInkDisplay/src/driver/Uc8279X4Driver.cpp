@@ -404,6 +404,9 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
 }
 
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (mode == RefreshMode::StockClean && _textAa.onPanel()) mode = RefreshMode::Half;
+#endif
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
@@ -420,6 +423,28 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (mode == RefreshMode::StockClean && _oldPlaneValid && !_needFullClear && !_redriveAfterGray && !paintDestination) {
+    // DTM1 already holds the previous page. Drive each old/new pair once.
+    streamPlane(bus, CMD_DTM2, fb);
+    powerOnIfNeeded(bus, " 8279x4_GC_PON");
+    bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, _cfg.psr1);
+    bus.cmd(CMD_VCOM_DATA_INTERVAL);
+    bus.data(_cfg.cdiBwFast);
+    for (const auto& row : kUc8279X3_BwGc) bus.cmdData(row[0], row + 1, sizeof(row) - 1);
+    bus.cmd(CMD_DISPLAY_REFRESH);
+    _oldPlaneValid = bus.waitRefreshComplete(" X4 stock GC");
+    _needFullClear = !_oldPlaneValid;
+    if (_oldPlaneValid) streamPlane(bus, CMD_DTM1, fb);
+    if (turnOff) {
+      bus.cmd(CMD_POWER_OFF);
+      bus.waitBusy(" X4 stock GC power-off");
+      _isScreenOn = false;
+    }
+    return false;
+  }
+  if (mode == RefreshMode::StockClean) mode = RefreshMode::Half;
+#endif
   // Full and Half use the clearing GC waveform. Fast and FastClean can use DU
   // once the B/W baseline is valid. The modes seed the OLD plane differently:
   //   * Half = charge SCRUB: OLD = complement of the target, so EVERY pixel

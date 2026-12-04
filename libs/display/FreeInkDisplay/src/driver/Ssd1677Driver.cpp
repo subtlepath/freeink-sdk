@@ -802,6 +802,51 @@ void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs) {
 }
 
 void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (mode == RefreshMode::StockClean) {
+    if (_needsInitialFull || _needsGrayClear || _inGrayscaleMode || _textAaRestoreOwed) {
+      mode = RefreshMode::Half;
+    } else {
+      // Original X3 BW_GC repacked for SSD1677 register 32h. Its LUTs
+      // select (RED=previous, BW=destination), in BB, BW, WB, WW order.
+      // Each active group runs once (SSD repeat field zero). Retain the
+      // panel's B/W voltages and use its factory quality LUT frame rate.
+      static constexpr uint8_t gc[] = {
+          0x84, 0x40, 0, 0, 0, 0, 0, 0, 0, 0,  // BB
+          0x0a, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,  // BW
+          0x04, 0x40, 0, 0, 0, 0, 0, 0, 0, 0,  // WB
+          0x4a, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,  // WW
+          0, 0, 0, 0, 0, 0, 0, 0, 0, 0,        // VCOM
+          24, 4, 14, 10, 0,  10, 0, 0, 0, 0,   // Two active timing groups
+          0, 0, 0, 0, 0,     0, 0, 0, 0, 0,
+          0, 0, 0, 0, 0,     0, 0, 0, 0, 0,
+          0, 0, 0, 0, 0,     0, 0, 0, 0, 0,
+          0, 0, 0, 0, 0,     0, 0, 0, 0, 0,
+          0x22, 0x22, 0x22, 0x22, 0x22
+      };
+      static_assert(sizeof(gc) == 105);
+      _textAa.invalidate();
+      setRamArea(bus, 0, 0, _w, _h);
+      if (prev) writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
+      writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
+      bus.cmdData(CMD_WRITE_LUT, gc, sizeof(gc));
+      bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
+      bus.data(CTRL1_NORMAL);
+      bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+      bus.data(turnOff ? 0xcf : 0xcc);  // External LUT, no OTP reload.
+      bus.cmd(CMD_MASTER_ACTIVATION);
+      _isScreenOn = !turnOff;
+      if (bus.waitRefreshComplete(" X4 stock GC")) {
+        setRamArea(bus, 0, 0, _w, _h);
+        writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
+        writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
+      } else {
+        _needsInitialFull = true;
+      }
+      return;
+    }
+  }
+#endif
   displayImpl(bus, fb, prev, mode, turnOff, /*async=*/false);
 }
 

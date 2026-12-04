@@ -2,6 +2,7 @@
 
 
 #include <BoardConfig.h>
+#include <cstring>
 
 #include "../lut/Uc8253X3Luts.h"
 #include "../lut/UltraChipDirectGrayLuts.h"
@@ -109,7 +110,7 @@ bool Uc8253X3Driver::triggerRefresh(EpdBus &bus, bool turnOff,
   return true;
 }
 
-void Uc8253X3Driver::grayWindowIn(EpdBus &bus) {
+void Uc8253X3Driver::fullWindowIn(EpdBus &bus) {
   const uint16_t xEnd = _w - 1;
   const uint16_t yEnd = _h - 1;
   const uint8_t window[9] = {
@@ -168,6 +169,7 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   bus.reset(50);  // X3 needs an extra settle after reset
   _needsRecovery = false;
   _redRamSynced = false;
+  _displayedBwFrame = false;
   _initialFullSyncsRemaining = 2;
   _forceFullSyncNext = false;
   _forcedConditionPassesNext = 0;
@@ -179,8 +181,42 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   initController(bus);
 }
 
+void Uc8253X3Driver::displayStockGc(EpdBus& bus, const uint8_t* fb, bool turnOff) {
+  // V6.3.27 0x42013db2 writes all 600 gate rows in one DTM2 transfer.
+  // Lila stores the visible image in reverse gate order.
+  constexpr uint16_t widthBytes = 792 / 8;
+  bus.cmd(CMD_DTM2);
+  {
+    auto txn = bus.beginTxn();
+    for (int y = _h - 1; y >= 0; --y) {
+      txn.writeBytes(fb + y * widthBytes, widthBytes);
+    }
+    uint8_t white[widthBytes];
+    std::memset(white, 0xFF, sizeof(white));
+    for (int y = _h; y < 600; ++y) txn.writeBytes(white, sizeof(white));
+  }
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.full);
+  if (!triggerRefresh(bus, false)) return;
+  bus.cmdData2(CMD_VCOM_DATA_INTERVAL, 0xA9, 0x07);
+  fullWindowIn(bus);
+  bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
+  bus.cmd(CMD_PARTIAL_OUT);
+  if (turnOff) {
+    bus.cmd(CMD_POWER_OFF);
+    if (waitForOperation(bus, " X3_POF", false)) _isScreenOn = false;
+  }
+}
+
 void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   (void)prev;
+  if (mode == RefreshMode::StockClean) {
+    if (_w == 792 && _h == 528 && _displayedBwFrame && _redRamSynced &&
+        !_needsRecovery && !_forceFullSyncNext && _initialFullSyncsRemaining == 0) {
+      displayStockGc(bus, fb, turnOff);
+      return;
+    }
+    mode = RefreshMode::Half;
+  }
   const bool recovering = _needsRecovery;
   if (recovering) begin(bus);
   const bool paintDestination = recovering || _directGrayOnPanel;
@@ -212,7 +248,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     // Establish the destination before the full recovery's visible flash.
     // HALF pairs WW==BW and WB==BB, making its drive independent of old RAM.
     loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
-    grayWindowIn(bus);
+    fullWindowIn(bus);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
     bus.cmd(CMD_PARTIAL_OUT);
     if (!triggerRefresh(bus, false, " X3_BW_TARGET_DRF")) return;
@@ -286,6 +322,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   }
   _forceFullSyncNext = false;
   _forcedConditionPassesNext = 0;
+  _displayedBwFrame = true;
 }
 
 void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
@@ -390,6 +427,7 @@ void Uc8253X3Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, 
 
 void Uc8253X3Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   if (_needsRecovery) return;
+  if (lsb) _displayedBwFrame = false;
   if (_directGrayPass) {
     writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb, 0, _h);
     return;
@@ -421,6 +459,7 @@ void Uc8253X3Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
   // emitted bottom-first so they land at the same gates the full-frame write
   // uses. Fixes the AA/image banding from windowing in logical space.
   const uint8_t ramCmd = (plane == GrayPlane::Lsb) ? CMD_DTM1 : CMD_DTM2;
+  if (plane == GrayPlane::Lsb) _displayedBwFrame = false;
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yEndLogical = static_cast<uint16_t>(yStart + numRows - 1);
   const uint16_t gateYStart = static_cast<uint16_t>((_h - 1) - yEndLogical);
@@ -458,7 +497,7 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     loadBank(bus, bank);
     // Strip uploads leave the last band selected; refresh the entire visible
     // panel.
-    grayWindowIn(bus);
+    fullWindowIn(bus);
     if (!triggerRefresh(bus, turnOff, " X3_DIRECT_GRAY_DRF")) return;
     bus.cmd(CMD_PARTIAL_OUT);
     _directGrayOnPanel = true;
@@ -499,6 +538,7 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
 }
 
 void Uc8253X3Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+  _displayedBwFrame = false;
   if (_needsRecovery) return;
   if (_directGrayPass || _directGrayOnPanel) {
     _absoluteInput = false;
@@ -563,6 +603,7 @@ void Uc8253X3Driver::skipInitialResync() {
 }
 
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
+  _displayedBwFrame = false;
   _grayState = {};
   _absoluteInput = false;
   _directGrayPass = false;

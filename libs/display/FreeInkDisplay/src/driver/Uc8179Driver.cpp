@@ -3,6 +3,9 @@
 
 #include <Arduino.h>
 #include <BoardConfig.h>
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+#include "../lut/Uc8253X3Luts.h"
+#endif
 #include <string.h>
 
 #include "../lut/UltraChipDirectGrayLuts.h"
@@ -382,6 +385,9 @@ void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lh
 
 bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (mode == RefreshMode::StockClean && _textAa.onPanel()) mode = RefreshMode::Half;
+#endif
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
@@ -402,6 +408,33 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (mode == RefreshMode::StockClean && _oldPlaneValid && !_needFullClear && !_redriveAfterGray && !paintDestination) {
+    // DTM1 already holds the previous page. Drive each old/new pair once.
+    streamPlane(bus, CMD_DTM2, fb);
+    if (!_isScreenOn) {
+      bus.cmd(CMD_POWER_ON);
+      bus.waitBusy(" 8179_GC_PON");
+      _isScreenOn = true;
+    }
+    bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, _cfg.psr1);
+    bus.cmdData2(CMD_VCOM_DATA_INTERVAL, _cfg.cdiIdle, CDI_INTERVAL);
+    const uint8_t* const rows[] = {lut_x3_vcom_full, lut_x3_ww_full, lut_x3_bw_full, lut_x3_wb_full, lut_x3_bb_full};
+    for (uint8_t i = 0; i < 5; ++i) bus.cmdData(0x20 + i, rows[i], 42);
+    bus.cmd(CMD_DISPLAY_REFRESH);
+    _oldPlaneValid = bus.waitRefreshComplete(" X4 stock GC");
+    _needFullClear = !_oldPlaneValid;
+    if (_oldPlaneValid) streamPlane(bus, CMD_DTM1, fb);
+    _bwPlanesSynced = _oldPlaneValid;
+    if (turnOff) {
+      bus.cmd(CMD_POWER_OFF);
+      bus.waitBusy(" X4 stock GC power-off");
+      _isScreenOn = false;
+    }
+    return false;
+  }
+  if (mode == RefreshMode::StockClean) mode = RefreshMode::Half;
+#endif
   // Half and FastClean force every pixel into a transition cell by loading
   // DTM1 with the target's complement. Half uses the clearing GC waveform,
   // while FastClean can use the faster DU waveform on a running B/W panel.

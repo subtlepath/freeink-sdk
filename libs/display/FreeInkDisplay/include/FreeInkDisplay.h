@@ -171,6 +171,9 @@ class FreeInkDisplay {
   // Try a fast waveform that drives every pixel toward its target. Drivers
   // without this mode, or without a valid B/W baseline, use Half instead.
   void displayBufferFastClean();
+  // Use the X3 stock B/W GC sequence against the last displayed page.
+  // X4 Pro and Classic use the matching or translated GC table. Other panels use fast clean.
+  void displayBufferStockClean();
 
   // Non-blocking refresh: pushes the frame, starts the panel waveform, and
   // returns (~25 ms) while the panel refreshes on its own (~0.3-2 s). Poll
@@ -437,7 +440,8 @@ class FreeInkDisplay {
   void syncPendingAsync();
   // Shared body of displayBufferAsync() / triggerDisplayAsync(): fire the
   // update and return while the waveform runs (_asyncPending set).
-  void displayBufferImpl(RefreshMode mode, bool turnOffScreen, bool fastClean);
+  enum class CleanMode : uint8_t { None, Fast, Stock };
+  void displayBufferImpl(RefreshMode mode, bool turnOffScreen, CleanMode clean);
   void displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow = false);
   // One framebuffer-sized heap block (runtime panel's bufferSize, not
   // MAX_BUFFER_SIZE): PSRAM-first where available. Valid only after begin()

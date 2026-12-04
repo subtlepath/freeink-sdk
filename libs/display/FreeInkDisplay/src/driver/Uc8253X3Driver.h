@@ -90,7 +90,8 @@ private:
                    const Uc8253LutBank &bank);
   bool waitForOperation(EpdBus& bus, const char* label, bool requireAssertion = true);
   bool triggerRefresh(EpdBus &bus, bool turnOff, const char *label = " X3_DRF");
-  void grayWindowIn(EpdBus &bus);
+  void fullWindowIn(EpdBus &bus);
+  void displayStockGc(EpdBus& bus, const uint8_t* fb, bool turnOff);
 
   const Uc8253X3Config& _cfg;
 
@@ -101,6 +102,9 @@ private:
 
   bool _isScreenOn = false;
   bool _redRamSynced = false;
+  // A B/W paint reached the glass and was copied to DTM1. A gray rebase or
+  // skipInitialResync() alone only establishes a software baseline.
+  bool _displayedBwFrame = false;
   bool _needsRecovery = false;
   bool _inGrayscaleMode = false;
   bool _absoluteInput = false;
