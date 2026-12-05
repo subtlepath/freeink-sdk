@@ -30,7 +30,8 @@
 // Addresses/pins come from BoardConfig::ACTIVE.batteryGauge.
 namespace {
 constexpr uint8_t BQ27220_VOLTAGE = 0x08;          // battery voltage, mV (u16 LE)
-constexpr uint8_t BQ27220_CURRENT = 0x0C;          // average current, signed mA (i16 LE)
+constexpr uint8_t BQ27220_CURRENT = 0x0C;          // Current(): instantaneous, signed mA (i16 LE), + charging
+constexpr uint8_t BQ27220_AVERAGE_CURRENT = 0x14;  // AverageCurrent(): filtered, signed mA (i16 LE), + charging
 constexpr uint8_t BQ27220_STATE_OF_CHARGE = 0x2C;  // SoC, percent (u16 LE)
 constexpr uint8_t BQ25896_REG_STATUS = 0x0B;       // CHRG_STAT in bits [4:3]
 constexpr uint8_t SGM41562_REG_STATUS = 0x08;      // CHRG_STAT [4:3]; bit 1 = input present (stock)
@@ -527,6 +528,17 @@ bool readGaugeMillivolts(uint16_t& out) {
   return true;
 }
 
+// A BQ27220 current register as signed mA, positive into the battery. false, with
+// `ma` untouched, for any other gauge (none of them measures current) or a failed read.
+bool readBq27220Current(const uint8_t reg, int16_t& ma) {
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  if (g.gaugeType != BoardConfig::GaugeType::Bq27220 || g.gaugeAddr == 0) return false;
+  uint16_t raw = 0;
+  if (!readReg16(g.gaugeAddr, reg, raw)) return false;
+  ma = static_cast<int16_t>(raw);
+  return true;
+}
+
 uint8_t chargerStatusReg() {
   return BoardConfig::ACTIVE.batteryGauge.chargerType == BoardConfig::ChargerType::Sgm41562 ? SGM41562_REG_STATUS
                                                                                           : BQ25896_REG_STATUS;
@@ -755,6 +767,24 @@ bool BatteryMonitor::readPercentageChecked(uint16_t& out) const {
   return true;
 }
 
+bool BatteryMonitor::readCurrentMa(int16_t& ma) const {
+#if FREEINK_BATTERY_I2C_GAUGE
+  return readBq27220Current(BQ27220_CURRENT, ma);
+#else
+  (void)ma;
+  return false;
+#endif
+}
+
+bool BatteryMonitor::readAverageCurrentMa(int16_t& ma) const {
+#if FREEINK_BATTERY_I2C_GAUGE
+  return readBq27220Current(BQ27220_AVERAGE_CURRENT, ma);
+#else
+  (void)ma;
+  return false;
+#endif
+}
+
 bool BatteryMonitor::enterShipMode() {
 #if FREEINK_BATTERY_I2C_GAUGE
   const auto& g = BoardConfig::ACTIVE.batteryGauge;
@@ -942,30 +972,36 @@ double BatteryMonitor::readVolts() const {
   return static_cast<double>(readMillivolts()) / 1000.0;
 }
 
-bool BatteryMonitor::isCharging() const {
+bool BatteryMonitor::isCharging(bool* known) const {
+  if (known) *known = true;
 #if FREEINK_BATTERY_I2C_GAUGE
   // Gauge boards: prefer a charger IC's status (BQ25896), else fall back to the
   // gauge's own Current() sign, so a board with a gauge but no charger IC (e.g.
   // X3) still reports charging. A gauge that cannot observe charging at all
   // (CW2017) reports unknown — fall through to the STAT pin below (X4 Pro
-  // GPIO21). Failed reads report false.
+  // GPIO21). Failed reads report false, with `known` false.
   if (hasGaugeBackend()) {
-    bool known = false;
-    const bool charging = readGaugeCharging(known);
-    if (known) {
+    bool gaugeKnown = false;
+    const bool charging = readGaugeCharging(gaugeKnown);
+    if (gaugeKnown) {
       return charging;
     }
   }
 #endif
   if (hasM5Pm1Backend()) {
     Status status;
-    return readM5Pm1Status(status) && status.chargingKnown && status.charging;
+    const bool ok = readM5Pm1Status(status) && status.chargingKnown;
+    if (known) *known = ok;
+    return ok && status.charging;
   }
   if (_chargeStatusPin < 0) {
 #if FREEINK_BATTERY_I2C_GAUGE
-    bool known = false;
-    return readChargerCharging(known);
+    bool chargerKnown = false;
+    const bool charging = readChargerCharging(chargerKnown);
+    if (known) *known = chargerKnown;
+    return charging;
 #else
+    if (known) *known = false;  // (no pin and no charger: it can't be told)
     return false;
 #endif
   }
@@ -975,8 +1011,8 @@ bool BatteryMonitor::isCharging() const {
 }
 
 bool BatteryMonitor::isExternalPowerPresent(bool* known) const {
-  bool observed = false;
 #if FREEINK_BATTERY_I2C_GAUGE
+  bool observed = false;
   const bool present = readChargerExternalPower(observed);
   if (observed) {
     if (known) *known = true;

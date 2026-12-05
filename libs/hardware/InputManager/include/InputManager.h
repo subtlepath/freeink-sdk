@@ -276,6 +276,25 @@ class InputManager {
   // itself; the task owns the edge state. Drain with popPress() instead.
   void beginAsync(uint8_t taskPriority = 2, uint32_t pollMs = 15, uint8_t queueLen = 32);
 
+  // Wake the async task and wait until one full pass that began after this call
+  // has finished, or timeoutMs has passed. For a host that has just woken from
+  // light sleep: the keys are sampled now instead of up to pollMs later. Call it
+  // from one task at a time (the app's loop), never from the input task itself
+  // (it returns at once there). A no-op when beginAsync() never started the task.
+  void pollNow(uint32_t timeoutMs = 3);
+
+  // True when input is at rest: no button held in the debounced state (Power
+  // and capacitive keys included), no raw change still inside the debounce
+  // window (isDebouncePending()), no shared-key hold being timed, no touch
+  // contact, no touch release still to be seen by the next pass, and no
+  // capacitive home key down. A host uses it to decide whether it may sleep.
+  // Under beginAsync() the input task writes these fields while this reads
+  // them without a lock. Each is a byte-sized flag read once, so a read sees
+  // either the old or the new value; a stale read only moves the decision by
+  // one pass (a sleep a slice late, or one more pass awake), and a press that
+  // lands just after a true answer is what the host's wake sources are for.
+  bool quiet() const;
+
   // Pop the next latched button index (BTN_*) into `button`. Returns false when
   // no press is pending (or async polling was never started).
   bool popPress(uint8_t& button);
@@ -376,6 +395,11 @@ class InputManager {
   QueueHandle_t _asyncMultiTouchPinchQueue = nullptr;
   TaskHandle_t _asyncTask = nullptr;
   uint32_t _asyncPollMs = 15;
+  // pollNow(): requests asked, the last request a finished pass answered, and
+  // a one-slot queue the task signals on (made by the first pollNow()).
+  uint32_t _asyncPassAsked = 0;
+  uint32_t _asyncPassServed = 0;
+  QueueHandle_t _asyncPassDone = nullptr;
   static void asyncTaskTrampoline(void* self);
   void asyncPoll();
 

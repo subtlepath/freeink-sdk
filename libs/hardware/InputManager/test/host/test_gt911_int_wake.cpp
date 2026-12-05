@@ -2,7 +2,8 @@
 // config read, checksum patch, Config_Fresh consumption, read-compare-skip, the
 // status clear, and the I2C-failure fallback (retry, then withdraw the INT as a
 // wake source until the status register is reachable again). Built once with
-// the flag and once without; without it the driver must not touch the config.
+// the flag and once without; without it the driver must not touch the config. Also quiet() under
+// touch, both ways.
 #include <InputManager.h>
 #include <Logging.h>
 #include <Wire.h>
@@ -277,9 +278,39 @@ void testFlagOffLeavesConfigAlone() {
   Wire.busDead = false;
 }
 #endif
+
+// quiet() under touch, with or without the INT wake: a contact, its release edge and the home key
+// each keep input from resting.
+void testQuietFollowsTouch() {
+  const auto& keys = BoardConfig::ACTIVE.input;
+  for (const int8_t pin : {keys.back, keys.confirm, keys.left, keys.right, keys.up, keys.down}) {
+    if (pin >= 0) gpioLevels[pin] = HIGH;  // active low: released
+  }
+  if (keys.power >= 0) gpioLevels[keys.power] = keys.powerActiveHigh ? LOW : HIGH;
+  Wire.loadFactory(1);
+  InputManager in;
+  boot(in);
+  poll(in);
+  assert(in.quiet());
+  Wire.report(0x81);  // one contact (record at 0x8150)
+  poll(in);
+  assert(in.isTouchPressed() && !in.quiet());
+  Wire.report(0x80);  // zero contacts: the release
+  poll(in);
+  assert(!in.isTouchPressed() && in.wasTouchReleased() && !in.quiet());
+  poll(in);  // the release edge has been seen
+  assert(in.quiet());
+  Wire.report(0x90);  // home key down
+  poll(in);
+  assert(in.isHomeKeyDown() && !in.quiet());
+  Wire.report(0x80);
+  poll(in);
+  assert(!in.isHomeKeyDown() && in.quiet());
+}
 }  // namespace
 
 int main() {
+  testQuietFollowsTouch();
 #if FREEINK_GT911_INT_WAKE
   testPatchAppliedOncePerBootWhenDroppedOnReset();
   testRebeginRefusedWithdrawsPin();

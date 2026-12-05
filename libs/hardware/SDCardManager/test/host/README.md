@@ -30,3 +30,7 @@ handoff, and prevent transport shutdown or bus isolation. Successful retry and
 repeated shutdown are covered. Only the physical SDMMC transport is stubbed;
 its production manager code and public API are compiled. These tests do not
 simulate a real FAT volume or a physical power cut.
+
+`test_sleep_park.cpp` checks the wake side of `PowerManager::parkSdBusForSleep()`:
+a CS still held from deep sleep can't select the card, so `begin()` must release
+it on a board whose card stays powered, and leave any other board's CS alone.

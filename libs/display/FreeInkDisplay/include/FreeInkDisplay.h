@@ -206,10 +206,25 @@ class FreeInkDisplay {
   // can skip overlap scaffolding (e.g. whole-plane grayscale buffers) when
   // there is nothing to overlap.
   bool supportsAsyncRefresh() const;
-  // End-of-frame idle power policy, currently Picco only. Call under the same
-  // bus/render lock as drawing, after ALL grayscale uploads and cleanup.
-  // Completes pending refreshes, then powers down analog circuitry, not RAM.
+  // End-of-frame idle power policy: Picco, and the Xteink X3, X4, X4 Pro and
+  // X4 Classic on every controller they ship with (SSD1677, UC8253, UC8279,
+  // UC8179). A no-op on other boards. Call under the same bus/render lock as
+  // drawing, after ALL grayscale uploads and cleanup. Completes pending
+  // refreshes, then powers down analog circuitry, not RAM: the next refresh of
+  // any kind powers it back on first and still diffs against the shown page.
   void powerOffBetweenFrames();
+  // False only when the panel's analog rails are known to be off (after
+  // powerOffBetweenFrames(), or a refresh that powered down by itself). True
+  // while a refresh is pending and wherever the driver doesn't track it, so a
+  // host may skip powerOffBetweenFrames() when this is false.
+  bool panelPowered() const;
+  // BUSY as a light-sleep wake source. busyPin() is -1 before begin() and on
+  // drivers that own their bus. busyIdleLevel() is the level BUSY reads once
+  // the controller is idle: LOW for active-high BUSY (SSD1677), HIGH for the
+  // rest. The X3's two-phase wait (UC8253, UC8279) must still see BUSY go LOW
+  // after each command: an idle level read before that edge does not mean done.
+  int8_t busyPin() const;
+  int busyIdleLevel() const;
   // True when the selected driver can use an ordinary deferred B/W refresh as
   // the base for a following grayscale pass.
   bool supportsAsyncGrayscaleBase() const;

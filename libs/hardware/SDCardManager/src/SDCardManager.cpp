@@ -215,6 +215,12 @@ bool SDCardManager::begin() {
     delay(BoardConfig::isOnePage() ? 80 : 10);
   }
 
+  // PowerManager::parkSdBusForSleep() holds CS HIGH through deep sleep, and the
+  // hold outlasts the wake reset: SdFat could never select the card through it.
+  // Released, CS is in its reset state until SdFat drives it; no transfer runs
+  // in between, so the card hears no command.
+  if (BoardConfig::sdCsParkedInSleep()) gpio_hold_dis(static_cast<gpio_num_t>(SD_CS));
+
   // Shared SPI bus: when the display controller sits on the same SCLK as the SD
   // card (e.g. M5Paper's IT8951 on 14/12/13), deselect it (CS high) before
   // probing the card. SD init runs before the display driver's begin(), so a

@@ -782,9 +782,20 @@ void Ssd1677Driver::powerOn(EpdBus& bus) {
 }
 
 void Ssd1677Driver::powerOffBetweenFrames(EpdBus& bus) {
+  // RAM and the RED baseline survive. Every refresh sequence sets CLOCK_ON |
+  // ANALOG_ON (0xC0) again: the vendor F7/FC/D7 and stock-GC CC values carry
+  // it, and the incremental path adds it while _isScreenOn is false. The X4
+  // readers' vendor sequences and stock GC write their own border (0x3C) too,
+  // so the 0x80 this leaves is never what they run with: keep it so.
+#if FREEINK_DEVICE_PICCO
   // Picco idle shutdown uses BUSY, with one tick for command propagation.
-  // Other callers keep their existing production shutdown timing.
-  powerOffController(bus, 1);
+  if (BoardConfig::isPicco()) {
+    powerOffController(bus, 1);
+    return;
+  }
+#endif
+  // The Xteink readers keep the production shutdown timing.
+  powerOffController(bus);
 }
 
 void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs) {
@@ -832,6 +843,12 @@ void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
       bus.cmdData(CMD_WRITE_LUT, gc, sizeof(gc));
       bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
       bus.data(CTRL1_NORMAL);
+      // The border written here as the vendor sequences write it, not left to the last command:
+      // a power-off between frames leaves borderWaveformInit (0x80) behind.
+      if (_cfg.borderWaveformFull != 0) {
+        bus.cmd(CMD_BORDER_WAVEFORM);
+        bus.data(_cfg.borderWaveformFull);
+      }
       bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
       bus.data(turnOff ? 0xcf : 0xcc);  // External LUT, no OTP reload.
       bus.cmd(CMD_MASTER_ACTIVATION);

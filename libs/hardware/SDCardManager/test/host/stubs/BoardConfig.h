@@ -31,4 +31,6 @@ struct Profile {
 };
 inline Profile ACTIVE;
 inline bool isOnePage() { return false; }
+// The real predicate also wants an SPI card (no SDMMC bus) and a CS off the display bus.
+inline bool sdCsParkedInSleep() { return ACTIVE.sd.cs >= 0 && ACTIVE.sd.powerEnable < 0; }
 }  // namespace BoardConfig

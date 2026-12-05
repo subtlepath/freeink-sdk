@@ -562,6 +562,16 @@ void Uc8179Driver::requestResync(uint8_t settlePasses) {
 
 void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 
+void Uc8179Driver::powerOffBetweenFrames(EpdBus& bus) {
+  // POF keeps both planes and the register setup. Every refresh path
+  // (startBwRefresh, stock GC, the AA passes) sends PON first while
+  // _isScreenOn is false.
+  if (!_isScreenOn || _pendingRefresh) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8179_POF");
+  _isScreenOn = false;
+}
+
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;

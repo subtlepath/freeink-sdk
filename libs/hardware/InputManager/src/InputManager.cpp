@@ -350,6 +350,8 @@ void InputManager::asyncTaskTrampoline(void* self) { static_cast<InputManager*>(
 void InputManager::asyncPoll() {
   static const uint8_t kButtons[] = {BTN_BACK, BTN_CONFIRM, BTN_LEFT, BTN_RIGHT, BTN_UP, BTN_DOWN, BTN_POWER};
   for (;;) {
+    // pollNow() requests up to here are answered by this pass, which starts after them.
+    const uint32_t asked = __atomic_load_n(&_asyncPassAsked, __ATOMIC_ACQUIRE);
     update();
     for (const uint8_t b : kButtons) {
       if (wasPressed(b)) xQueueSend(_asyncQueue, &b, 0);
@@ -395,8 +397,65 @@ void InputManager::asyncPoll() {
                                            multiTouchPinchDurationMs};
       xQueueSend(_asyncMultiTouchPinchQueue, &pinch, 0);
     }
-    vTaskDelay(pdMS_TO_TICKS(_asyncPollMs));
+    if (asked != _asyncPassServed) {
+      __atomic_store_n(&_asyncPassServed, asked, __ATOMIC_RELEASE);
+      const uint8_t done = 1;
+      xQueueSend(_asyncPassDone, &done, 0);  // one slot: a signal already waiting is enough
+    }
+    // Waits pollMs as vTaskDelay did, unless pollNow() asks for a pass sooner.
+    const TickType_t wait = pdMS_TO_TICKS(_asyncPollMs);
+    if (wait == 0) {
+      vTaskDelay(0);
+    } else {
+      ulTaskNotifyTake(pdTRUE, wait);
+    }
   }
+}
+
+void InputManager::pollNow(const uint32_t timeoutMs) {
+  if (!_asyncTask || xTaskGetCurrentTaskHandle() == _asyncTask) return;
+  if (!_asyncPassDone) {
+    _asyncPassDone = xQueueCreate(1, sizeof(uint8_t));
+    if (!_asyncPassDone) return;
+  }
+  // The release orders the queue handle before the request the task acts on.
+  const uint32_t want = __atomic_add_fetch(&_asyncPassAsked, 1, __ATOMIC_ACQ_REL);
+  xTaskNotifyGive(_asyncTask);
+  const TickType_t start = xTaskGetTickCount();
+  TickType_t limit = pdMS_TO_TICKS(timeoutMs);
+  if (limit == 0 && timeoutMs > 0) limit = 1;
+  for (;;) {
+    // A signal left by an earlier request that timed out wakes this loop too; check which pass it was.
+    if (static_cast<int32_t>(__atomic_load_n(&_asyncPassServed, __ATOMIC_ACQUIRE) - want) >= 0) return;
+    const TickType_t spent = xTaskGetTickCount() - start;
+    if (spent >= limit) return;
+    uint8_t done;
+    xQueueReceive(_asyncPassDone, &done, limit - spent);
+  }
+}
+
+bool InputManager::quiet() const {
+  // Byte-sized fields the input task writes, each read once; see the header for why a stale read is harmless.
+  // currentState first (acquire, so lastState is read after it): the debounce writes lastState a pass
+  // or more before currentState, so a commit between the two reads shows as a mismatch, never as quiet.
+  const uint8_t cur = __atomic_load_n(&currentState, __ATOMIC_ACQUIRE);
+  const uint8_t last = __atomic_load_n(&lastState, __ATOMIC_RELAXED);
+  if (cur != 0 || last != cur) return false;
+  if (__atomic_load_n(&confirmBackPhysicalPressed, __ATOMIC_RELAXED) ||
+      __atomic_load_n(&confirmPowerPhysicalPressed, __ATOMIC_RELAXED) ||
+      __atomic_load_n(&twoButtonPhysicalState, __ATOMIC_RELAXED) != 0) {
+    return false;  // a shared key's hold is being timed before it reaches the state
+  }
+  if (__atomic_load_n(&toggleSwitchRaw, __ATOMIC_RELAXED) != __atomic_load_n(&toggleSwitchOn, __ATOMIC_RELAXED)) {
+    return false;
+  }
+#if FREEINK_CAP_TOUCH
+  if (__atomic_load_n(&touchPressed, __ATOMIC_RELAXED) || __atomic_load_n(&touchReleasedEvent, __ATOMIC_RELAXED) ||
+      __atomic_load_n(&touchHomeKeyDown, __ATOMIC_RELAXED) || __atomic_load_n(&cstVirtualButtons, __ATOMIC_RELAXED)) {
+    return false;
+  }
+#endif
+  return true;
 }
 
 bool InputManager::popPress(uint8_t& button) {

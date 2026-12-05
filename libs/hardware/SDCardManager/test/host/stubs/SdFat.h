@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "WString.h"
+#include "driver/gpio.h"
 
 using oflag_t = int;
 constexpr oflag_t O_RDONLY = 0, O_RDWR = 1, O_CREAT = 2, O_TRUNC = 4;
@@ -17,8 +18,9 @@ constexpr uint8_t SHARED_SPI = 0;
 constexpr uint8_t USER_SPI_BEGIN = 1;
 constexpr uint8_t SD_CARD_ERROR_CMD0 = 1;
 struct SdSpiConfig {
-  SdSpiConfig(uint8_t, uint8_t, uint32_t) {}
-  SdSpiConfig(uint8_t, uint8_t, uint32_t, void*) {}
+  SdSpiConfig(uint8_t cs, uint8_t, uint32_t) : csPin(cs) {}
+  SdSpiConfig(uint8_t cs, uint8_t, uint32_t, void*) : csPin(cs) {}
+  uint8_t csPin;
 };
 class FsBlockDeviceInterface {
  public:
@@ -197,7 +199,8 @@ class SdFat : public FsVolume {
  public:
   FsBlockDeviceInterface* card() { return &card_; }
   bool begin(uint8_t, uint32_t) { return true; }
-  bool cardBegin(SdSpiConfig) { return !fakeSd::cardBeginFails; }
+  // A CS pad still held by a sleep park can't be driven LOW, so the card never answers.
+  bool cardBegin(SdSpiConfig config) { return !fakeSd::cardBeginFails && !gpioHeld(config.csPin); }
   bool volumeBegin() { return !fakeSd::volumeBeginFails; }
   int sdErrorCode() const { return fakeSd::cardErrorCode; }
   int sdErrorData() const { return 0; }

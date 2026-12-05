@@ -49,6 +49,24 @@ class PowerManager {
   // touch-to-wake.
   static void powerDownRailsForSleep();
 
+  // Opt-in: drive the board's power latches (BoardConfig power.latch0/latch1)
+  // HIGH and latch them with gpio_hold_en(), so a reader asleep stays powered
+  // instead of floating its latch under esp_sleep_config_gpio_isolate() — the X4
+  // revision that doesn't self-latch otherwise powers off in deep sleep and loses
+  // its clock. A latch that collides with a display or SDMMC bus pin is skipped,
+  // as in BoardConfig::holdPowerRails(), which releases the holds on wake (without
+  // a dip on the Xteink readers and Picco). Call before deepSleep(). On the X4 Pro
+  // and X4 Classic latch0 is GPIO1, the peripheral/panel rail: this keeps it up.
+  static void holdPowerLatchesForSleep();
+
+  // Opt-in: on a board whose SD card stays powered asleep and sits on SPI (see
+  // BoardConfig::sdCsParkedInSleep(); the X4), drive the card's CS HIGH and latch
+  // it with gpio_hold_en(), so the card sees a deselected bus through deep sleep
+  // rather than a floating CS. No-op elsewhere. Call after the card's last access
+  // and before deepSleep(); BoardConfig::releaseSdRail() and SDCardManager::begin()
+  // release the hold on wake.
+  static void parkSdBusForSleep();
+
   // Isolate floating GPIOs to cut sleep current, then enter deep sleep. Does not
   // return — the chip resets on wake.
   [[noreturn]] static void deepSleep();

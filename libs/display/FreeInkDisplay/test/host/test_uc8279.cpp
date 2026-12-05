@@ -122,5 +122,36 @@ int main() {
   assert(driver.displayStart(bus, msb.data(), nullptr, RefreshMode::StockClean, false));
   assert(bus.oldPlane[0] == uint8_t(~msb[0]));
   driver.displayFinish(bus, msb.data());
+  // Idle power-off between pages: POF alone, OLD kept, and the next Fast turn
+  // sends PON before DRF and stays a DU differential.
+  assert(driver.panelPowered());
+  bus.commands.clear();
+  driver.powerOffBetweenFrames(bus);
+  assert(bus.commands == std::vector<unsigned>{0x02} && !driver.panelPowered());
+  driver.powerOffBetweenFrames(bus);
+  assert(bus.commands.size() == 1);
+  bus.commands.clear();
+  const auto keptWrites = bus.oldPlaneWrites;
+  assert(driver.displayStart(bus, bw.data(), nullptr, RefreshMode::Fast, false));
+  assert(bus.oldPlaneWrites == keptWrites && bus.oldPlane == msb);
+  assert(bus.lastBwBank == std::vector<uint8_t>(kUc8279X3_BwDu[0]+1, kUc8279X3_BwDu[0]+43));
+  assert(bus.commands.size() >= 2 && bus.commands[bus.commands.size() - 2] == 0x04 && bus.commands.back() == 0x12);
+  // A pending refresh keeps the rails on until its finish.
+  bus.commands.clear();
+  driver.powerOffBetweenFrames(bus);
+  assert(bus.commands.empty() && driver.panelPowered());
+  driver.displayFinish(bus, bw.data());
+  assert(driver.panelPowered());
+  for (auto mode : {RefreshMode::StockClean, RefreshMode::Half, RefreshMode::Full}) {
+    driver.powerOffBetweenFrames(bus);
+    assert(!driver.panelPowered());
+    bus.commands.clear();
+    bus.expectWindowAtRefresh = mode != RefreshMode::StockClean;
+    assert(driver.displayStart(bus, msb.data(), nullptr, mode, false));
+    assert(bus.commands[bus.commands.size() - 2] == 0x04 && bus.commands.back() == 0x12);
+    driver.displayFinish(bus, msb.data());
+    assert(driver.panelPowered());
+  }
+  bus.expectWindowAtRefresh = true;
   std::cout << "PASS: UC8279 waveforms, window ordering, grayscale, wake and BUSY recovery\n";
 }

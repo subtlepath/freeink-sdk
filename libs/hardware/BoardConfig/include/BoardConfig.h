@@ -2015,7 +2015,14 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // duty).
     // GPIO8 is the hardware-confirmed cool channel and GPIO9 the warm channel;
     // FrontlightManager mixes them for color-temperature control.
+#ifdef FREEINK_FRONTLIGHT_LS
+    // The PWM on RC_FAST (~17.5 MHz on the S3) to run on through light sleep: LEDC needs a
+    // divider above 255, so 25 kHz takes at most 9 bits (17.5 MHz * 256 / (25 kHz * 512) = 350;
+    // 10 bits would be 175, and ledc_timer_config() refuses it, leaving the light dark).
+    {8, 25000, 9, true, 9},
+#else
     {8, 25000, 10, true, 9},
+#endif
     NO_AUDIO,
     NO_LEDS,
     NO_FLIP,  // panel mount transform pending hardware; native SSD1677 scan is 800x480 landscape
@@ -2494,6 +2501,9 @@ inline bool latchConflictsWithBus(int8_t pin) {
 // Picco: the level and mode are set while the hold still freezes the pad, so a
 // held pin goes straight to `level`. Releasing first lets it float and dip LOW
 // before reaching `level`, which drops the keep-alive latch and cuts power on wake.
+// Xteink: the same order (pinMode() leaves the output register alone, so a held
+// pad goes straight to `level` and a free one behaves as before). The X4's GPIO13
+// battery latch, held HIGH through deep sleep, must not dip as it is let go.
 inline void driveReleasingHold(int8_t pin, uint8_t level) {
   if (pin < 0) return;
   const auto g = static_cast<gpio_num_t>(pin);
@@ -2503,6 +2513,15 @@ inline void driveReleasingHold(int8_t pin, uint8_t level) {
   digitalWrite(pin, level);
   gpio_hold_dis(g);
 #else
+#if FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (ACTIVE.board == Board::XteinkX4 || ACTIVE.board == Board::XteinkX3 || ACTIVE.board == Board::XteinkX3Uc8279 ||
+      isX4Pro() || isX4Classic()) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, level);
+    gpio_hold_dis(g);
+    return;
+  }
+#endif
   gpio_hold_dis(g);
   pinMode(pin, OUTPUT);
   digitalWrite(pin, level);
@@ -2549,6 +2568,15 @@ inline void holdPowerRails() {
 #endif
 }
 
+// True where PowerManager::parkSdBusForSleep() holds the SD card's CS HIGH through
+// sleep: an SPI card (not SDMMC) whose rail stays powered (no sd.powerEnable), on
+// a CS that is no display or SDMMC bus pin. The hold outlasts the wake reset, so
+// whatever drives CS next must release it first (releaseSdRail(), SDCardManager).
+inline bool sdCsParkedInSleep() {
+  return ACTIVE.sd.cs >= 0 && ACTIVE.sd.powerEnable < 0 && ACTIVE.sdmmc.busWidth == 0 &&
+         !latchConflictsWithBus(ACTIVE.sd.cs);
+}
+
 // Rescue the SD power rail before first display use. A previous firmware's
 // sleep path may have latched the rail off with gpio_hold_en — a state that
 // survives reset and reflashing — and on boards where SD shares the display's
@@ -2563,6 +2591,9 @@ inline void releaseSdRail() {
   if (ACTIVE.sd.cs >= 0) {
     pinMode(ACTIVE.sd.cs, OUTPUT);
     digitalWrite(ACTIVE.sd.cs, HIGH);
+    // Let go of a sleep park's hold only now, with the pad's own level HIGH too,
+    // so CS never dips into a select.
+    if (sdCsParkedInSleep()) gpio_hold_dis(static_cast<gpio_num_t>(ACTIVE.sd.cs));
   }
 }
 inline bool hasMic() { return ACTIVE.mic.input != MicInput::None; }

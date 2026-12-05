@@ -131,8 +131,9 @@ class SDCardManager {
   // deep-sleep wake resets the MCU and remounts through begin().
   bool shutdown();
 #else
-  // SPI/SdFat boards: sleep either cuts power entirely (C3 Xteink) or gates the
-  // SD rail in powerDownRailsForSleep(); there is no host to stop.
+  // SPI/SdFat boards: sleep gates the SD rail in powerDownRailsForSleep(), or
+  // leaves the card powered (X4), where parkSdBusForSleep() can hold its CS
+  // deselected; begin() releases that hold. There is no host to stop.
   bool shutdown() { return !initialized || syncFilesystem(); }
 #endif
 

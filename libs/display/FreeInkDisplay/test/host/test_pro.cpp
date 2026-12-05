@@ -294,6 +294,133 @@ static void testAsyncFrame() {
   free(driver._grayBase);
 }
 
+// Idle power-off between pages, through the facade: it completes the pending
+// refresh, drops the rails without touching controller RAM, and every refresh
+// kind lila uses powers them back on before it activates, keeping its mode.
+template <class Driver>
+static void testIdlePowerOff() {
+  constexpr bool ssd = std::is_same_v<Driver, Ssd1677Driver>;
+  constexpr uint8_t activate = ssd ? 0x20 : 0x12;
+  Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  assert(display.busyPin() == -1 && display.panelPowered());
+  display._driver = &driver;
+  display.begin();
+  assert(display.busyPin() >= 0 && display.busyIdleLevel() == (ssd ? LOW : HIGH));
+  auto& bus = display._bus;
+  const auto a = frame(5), b = frame(61);
+  auto draw = [&](const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); };
+  const auto commands = [&bus] {
+    std::vector<uint8_t> list;
+    for (const auto& w : bus.writes) list.push_back(w.command);
+    return list;
+  };
+  // The 0x22 sequence (SSD1677) or the PON (UC) that precedes the activation.
+  const auto poweredBeforeActivation = [&] {
+    const auto list = commands();
+    const auto at = std::find(list.begin(), list.end(), activate);
+    if (at == list.end()) return false;
+    if (ssd) {
+      for (auto i = bus.writes.begin() + (at - list.begin()); i != bus.writes.begin();)
+        if ((--i)->command == 0x22) return (i->bytes.at(0) & 0xC0) == 0xC0;
+      return false;
+    }
+    return std::find(list.begin(), at, 0x04) != at;
+  };
+  const auto off = [&] {
+    display.powerOffBetweenFrames();
+    assert(!display.panelPowered() && !driver._isScreenOn);
+  };
+
+  draw(a);
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  draw(b);
+  display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+  assert(display.isRefreshPending() && display.panelPowered());
+  bus.clear();
+  const auto delayed = fakeDelayMs;
+  display.powerOffBetweenFrames();
+  assert(!display.isRefreshPending() && !display.panelPowered());
+  // Only the power-off follows the refresh's own finish: no RAM write, reset or sleep.
+  const auto list = commands();
+  if constexpr (ssd) {
+    assert(list == std::vector<uint8_t>({0x3C, 0x22, 0x20}));
+    assert(bus.writes[0].bytes == Bytes{0x80} && bus.writes[1].bytes == Bytes{0x03});
+    assert(fakeDelayMs - delayed == 200);  // the production settle, not Picco's one tick
+  } else {
+    assert(list.back() == 0x02 && std::count(list.begin(), list.end(), 0x02) == 1);
+    assert(bus.busyWaitWriteCounts.back() == bus.writes.size());
+    for (auto i = std::find(list.begin(), list.end(), 0x10); i != list.end(); ++i)
+      assert(*i == 0x10 || *i == 0x11 || *i == 0x02);
+  }
+  bus.clear();
+  display.powerOffBetweenFrames();
+  assert(bus.writes.empty());
+
+  // Fast turn after a pause: still the fast differential, powered on first.
+  bus.clear();
+  draw(a);
+  display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+  assert(display.isRefreshPending() && display.panelPowered() && poweredBeforeActivation());
+  assert(lastRegister(bus, ssd ? 0x22 : 0xe5) == (ssd ? 0xfc : 0x5a));
+  display.waitRefreshComplete();
+  assert(display.panelPowered());
+
+  off();
+  bus.clear();
+  draw(b);
+  display.displayBufferFastClean();
+  assert(poweredBeforeActivation() && lastRegister(bus, ssd ? 0x22 : 0xe5) == (ssd ? 0xfc : 0x5a));
+  assert(display.panelPowered());
+
+  off();
+  bus.clear();
+  draw(a);
+  display.displayBufferStockClean();
+  assert(poweredBeforeActivation() && display.panelPowered());
+  // the GC runs with the vendor border (0xC0), not the 0x80 the power-off left
+  if constexpr (ssd) assert(lastRegister(bus, 0x22) == 0xcc && lastRegister(bus, 0x3C) == 0xC0);
+
+  for (auto mode : {FreeInkDisplay::HALF_REFRESH, FreeInkDisplay::FULL_REFRESH}) {
+    off();
+    bus.clear();
+    draw(mode == FreeInkDisplay::HALF_REFRESH ? b : a);
+    display.displayBuffer(mode);
+    assert(poweredBeforeActivation());
+    if constexpr (ssd) {
+      // D7 and F7 power the panel down by themselves.
+      assert(lastRegister(bus, 0x22) == (mode == FreeInkDisplay::HALF_REFRESH ? 0xd7 : 0xf7));
+      assert(!display.panelPowered());
+    } else {
+      assert(lastRegister(bus, 0xe5) == 0x1e && display.panelPowered());
+    }
+  }
+  display.releaseBuffers();
+  if constexpr (!ssd) free(driver._grayBase);
+}
+
+// Boards outside the Xteink readers (and Picco) keep the no-op, as do Xteink
+// boards a build does not include.
+static void testIdlePowerOffOtherBoards() {
+  for (auto board : {BoardConfig::Board::MetalioEInk4, BoardConfig::Board::OnePage, BoardConfig::Board::XteinkX4Classic}) {
+    BoardConfig::ACTIVE.board = board;
+    Ssd1677Driver driver;
+    FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+    display._driver = &driver;
+    display.begin();
+    const auto page = frame(9);
+    std::memcpy(display.getFrameBuffer(), page.data(), page.size());
+    display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+    assert(driver._isScreenOn && display.panelPowered());
+    display._bus.clear();
+    display.powerOffBetweenFrames();
+    assert(display._bus.writes.empty() && driver._isScreenOn && display.panelPowered());
+    display.releaseBuffers();
+  }
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
+}
+
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 // cleanupGrayscaleWithPreviousBuffer() only ever runs at the tail (or abort point) of a
 // grayscale plane pass, and those passes use the write framebuffer as plane scratch. So
@@ -1517,8 +1644,12 @@ int main(int argc, char** argv) {
   testFastClean<Uc8279X4Driver>(0x10, 0x12, 0xe5, 0x1e, 0x5a, 120, false);
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
+  testIdlePowerOff<Ssd1677Driver>();
+  testIdlePowerOff<Uc8179Driver>();
+  testIdlePowerOff<Uc8279X4Driver>();
+  testIdlePowerOffOtherBoards();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testGrayCleanupBaseline();
 #endif
-  std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");
+  std::puts("Pro plane bytes, transaction counts, clean refreshes, power state, idle power-off and async frame ownership passed");
 }

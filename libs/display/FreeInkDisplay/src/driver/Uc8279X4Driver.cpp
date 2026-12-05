@@ -604,6 +604,15 @@ void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
 
 void Uc8279X4Driver::skipInitialResync() { _needFullClear = false; }
 
+void Uc8279X4Driver::powerOffBetweenFrames(EpdBus& bus) {
+  // POF keeps both planes and the register setup. Every refresh path goes
+  // through powerOnIfNeeded() before its DRF.
+  if (!_isScreenOn || _pendingRefresh) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8279x4_POF");
+  _isScreenOn = false;
+}
+
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _directGrayOnPanel = false;

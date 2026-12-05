@@ -74,7 +74,12 @@ public:
     //   * Gauge boards: a charger IC's status (BQ25896 CHRG_STAT) when present,
     //     else the gauge's own Current() sign (BQ27220, positive = charging), so
     //     a board with a gauge but no charger IC (e.g. X3) still reports it.
-    bool isCharging() const;
+    //
+    // `known` (optional, out) is set false when the board has no way to tell or
+    // the read failed (a gauge that did not answer): the false returned then is
+    // "no opinion", not "not charging". A caller that keeps a last value should
+    // keep it on known == false rather than take the false.
+    bool isCharging(bool* known = nullptr) const;
 
     // True when external power (a USB cable or charger) is physically present.
     //
@@ -90,6 +95,15 @@ public:
     // same is how you get a device that thinks the cable is gone because it
     // never had a way to see it.
     bool isExternalPowerPresent(bool* known = nullptr) const;
+
+    // Battery current from a BQ27220 gauge, in signed mA: positive while charging,
+    // negative while discharging. readCurrentMa() is Current() (0x0C), refreshed
+    // about once a second; readAverageCurrentMa() is AverageCurrent() (0x14), the
+    // gauge's filtered value. One short I2C read each. false, with `ma` unchanged,
+    // on a board whose gauge has no current register (CW2015, CW2017, AXP2101, an
+    // ADC or PMIC board, no gauge) or when the read fails.
+    bool readCurrentMa(int16_t& ma) const;
+    bool readAverageCurrentMa(int16_t& ma) const;
 
     // Percentage from a millivolt value, off a standard 1S Li-ion discharge
     // curve. The result is always a multiple of 10: voltage cannot resolve a

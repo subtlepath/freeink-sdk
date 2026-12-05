@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <cstring>
 #define HIGH 1
+#ifndef LOW
+#define LOW 0
+#endif
 #define PROGMEM
 #define pgm_read_byte(p) (*(p))
 inline unsigned long millis() {

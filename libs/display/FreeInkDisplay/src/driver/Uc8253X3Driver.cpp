@@ -99,6 +99,7 @@ bool Uc8253X3Driver::triggerRefresh(EpdBus &bus, bool turnOff,
     bus.cmd(CMD_POWER_ON);
     if (!waitForOperation(bus, " X3_PON", /*requireAssertion=*/false)) return false;
     _isScreenOn = true;
+    _idlePowerOff = false;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   if (!waitForOperation(bus, label)) return false;
@@ -163,6 +164,7 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   bus.cmd(CMD_DATA_STOP);
 
   _isScreenOn = false;
+  _idlePowerOff = false;
 }
 
 void Uc8253X3Driver::begin(EpdBus& bus) {
@@ -228,7 +230,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     _redRamSynced = false;
     _inGrayscaleMode = false;
   }
-  if (!_isScreenOn && !turnOff) {
+  if (!_isScreenOn && !turnOff && !_idlePowerOff) {
     mode = RefreshMode::Half;  // wake transition gets a stronger waveform
   }
   if (_inGrayscaleMode) {
@@ -602,6 +604,18 @@ void Uc8253X3Driver::skipInitialResync() {
   _redRamSynced = true;
 }
 
+void Uc8253X3Driver::powerOffBetweenFrames(EpdBus& bus) {
+  // POF drops the rails and keeps DTM1/DTM2, so the next refresh still diffs
+  // against the shown page. Every refresh path goes through triggerRefresh(),
+  // which sends PON first while _isScreenOn is false. A pending recovery
+  // resets the controller at the next paint anyway.
+  if (!_isScreenOn || _needsRecovery) return;
+  bus.cmd(CMD_POWER_OFF);
+  if (!waitForOperation(bus, " X3_POF", /*requireAssertion=*/false)) return;
+  _isScreenOn = false;
+  _idlePowerOff = true;
+}
+
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _displayedBwFrame = false;
   _grayState = {};
@@ -614,6 +628,7 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   // A hardware reset cancels a stuck operation before the sleep command.
   if (_needsRecovery) bus.reset(50);
   _isScreenOn = false;
+  _idlePowerOff = false;
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);
 }

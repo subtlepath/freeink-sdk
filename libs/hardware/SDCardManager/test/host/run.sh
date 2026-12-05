@@ -23,3 +23,7 @@ c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} \
   -Istubs -I../../include test_write.cpp ../../src/SDCardManager.cpp \
   -o "$BUILD_DIR/test_write"
 "$BUILD_DIR/test_write"
+c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} \
+  -Istubs -I../../include test_sleep_park.cpp ../../src/SDCardManager.cpp \
+  -o "$BUILD_DIR/test_sleep_park"
+"$BUILD_DIR/test_sleep_park"

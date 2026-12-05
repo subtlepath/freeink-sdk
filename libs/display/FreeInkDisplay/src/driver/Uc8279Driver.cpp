@@ -272,6 +272,15 @@ void Uc8279Driver::skipInitialResync() {
   _initialFullsRemaining = 0;  // ...so don't force the boot clears
 }
 
+void Uc8279Driver::powerOffBetweenFrames(EpdBus& bus) {
+  // POF keeps both planes. displayStart() and triggerGrayRefresh() send PON
+  // first while _isScreenOn is false; no mode changes on a powered-off panel.
+  if (!_isScreenOn || _needsRecovery || _pendingRefresh) return;
+  bus.cmd(CMD_POWER_OFF);
+  if (!waitForOperation(bus, " 8279_POF", /*requireAssertion=*/false)) return;
+  _isScreenOn = false;
+}
+
 void Uc8279Driver::deepSleep(EpdBus& bus) {
   _displayedBwFrame = false;
   _directGrayOnPanel = false;

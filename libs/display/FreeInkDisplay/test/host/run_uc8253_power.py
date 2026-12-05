@@ -211,6 +211,51 @@ int main() {
  bus.commands.clear();
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::StockClean,false);
  assert(bus.commands != stock && bus.lastBank == std::vector<uint8_t>(config.half.vcom, config.half.vcom+42));
+ {
+   // Idle power-off between pages: POF alone, DTM1/DTM2 kept, and the next
+   // refresh of every kind sends PON first. The next Fast stays a differential
+   // page turn instead of taking the wake-transition Half.
+   freeink::EpdBus b2; freeink::Uc8253X3Driver x;
+   std::vector<uint8_t> shown(792/8*528, 0x5A), next(792/8*528, 0xC3);
+   x.begin(b2);
+   x.display(b2,shown.data(),nullptr,freeink::RefreshMode::Fast,false);
+   x.display(b2,shown.data(),nullptr,freeink::RefreshMode::Fast,false);
+   assert(x.panelPowered());
+   b2.commands.clear();
+   x.powerOffBetweenFrames(b2);
+   assert(b2.commands == std::vector<unsigned>{0x02} && !x.panelPowered());
+   x.powerOffBetweenFrames(b2);
+   assert(b2.commands.size() == 1);
+   const auto ponFirst = [&b2] {
+     const auto pon = std::find(b2.commands.begin(), b2.commands.end(), 4u);
+     const auto drf = std::find(b2.commands.begin(), b2.commands.end(), 0x12u);
+     return pon != b2.commands.end() && pon < drf && std::count(b2.commands.begin(), b2.commands.end(), 4u) == 1;
+   };
+   b2.commands.clear();
+   auto refreshes = b2.refreshes;
+   x.display(b2,next.data(),nullptr,freeink::RefreshMode::Fast,false);
+   assert(ponFirst() && b2.refreshes == refreshes + 1 && x.panelPowered());
+   assert(b2.oldAtRefresh == shown && b2.oldPlane == next);
+   assert(b2.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
+   for (auto mode : {freeink::RefreshMode::StockClean, freeink::RefreshMode::Half, freeink::RefreshMode::Full}) {
+     x.powerOffBetweenFrames(b2);
+     assert(!x.panelPowered());
+     b2.commands.clear();
+     x.display(b2,next.data(),nullptr,mode,false);
+     assert(ponFirst() && x.panelPowered());
+     if (mode == freeink::RefreshMode::StockClean) assert(b2.oldAtRefresh == next);
+     if (mode == freeink::RefreshMode::Half)
+       assert(b2.lastBank == std::vector<uint8_t>(config.half.vcom, config.half.vcom + 42));
+   }
+   // A turnOff refresh still powers down as before, and the next turn after it
+   // keeps the wake-transition Half.
+   x.powerOffBetweenFrames(b2);
+   b2.commands.clear();
+   x.display(b2,shown.data(),nullptr,freeink::RefreshMode::Fast,true);
+   assert(ponFirst() && std::count(b2.commands.begin(), b2.commands.end(), 2u) == 1 && !x.panelPowered());
+   x.display(b2,next.data(),nullptr,freeink::RefreshMode::Fast,false);
+   assert(b2.lastBank == std::vector<uint8_t>(config.half.vcom, config.half.vcom + 42));
+ }
  std::cout << "PASS: UC8253 waveform selection, refresh recovery, power and grayscale\\n";
 }
 """)

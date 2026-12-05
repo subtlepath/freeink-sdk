@@ -662,14 +662,53 @@ void FreeInkDisplay::syncPendingAsync() {
   _refreshPending = false;
 }
 
-void FreeInkDisplay::powerOffBetweenFrames() {
+#if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+// Boards whose drivers power the panel off between frames and back on at the
+// next refresh. Other boards sharing a driver keep today's behaviour.
+static bool powersOffBetweenFrames() {
+  switch (BoardConfig::ACTIVE.board) {
 #if FREEINK_DEVICE_PICCO
-  if (!_driver || !BoardConfig::isPicco()) return;
+    case BoardConfig::Board::Picco:
+#endif
+#if FREEINK_DEVICE_X3
+    case BoardConfig::Board::XteinkX3:
+    case BoardConfig::Board::XteinkX3Uc8279:
+#endif
+#if FREEINK_DEVICE_X4
+    case BoardConfig::Board::XteinkX4:
+#endif
+#if FREEINK_DEVICE_X4PRO
+    case BoardConfig::Board::XteinkX4Pro:
+#endif
+#if FREEINK_DEVICE_X4CLASSIC
+    case BoardConfig::Board::XteinkX4Classic:
+#endif
+      return true;
+    default:
+      return false;
+  }
+}
+#endif
+
+void FreeInkDisplay::powerOffBetweenFrames() {
+#if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
+  if (!_driver || !powersOffBetweenFrames()) return;
   DisplayPmLock pmLock;
   waitRefreshComplete();
   _driver->powerOffBetweenFrames(_bus);
 #endif
 }
+
+bool FreeInkDisplay::panelPowered() const {
+  return _driver == nullptr || _refreshPending || _driver->panelPowered();
+}
+
+int8_t FreeInkDisplay::busyPin() const {
+  if (_driver == nullptr || _driver->usesExternalBus()) return -1;
+  return _bus.pins().busy;
+}
+
+int FreeInkDisplay::busyIdleLevel() const { return _bus.busyPolarity() == BusyPolarity::ActiveHigh ? LOW : HIGH; }
 
 bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();

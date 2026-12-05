@@ -38,9 +38,11 @@ class EpdBus {
   std::vector<Write> writes;
   bool transaction=false;
   unsigned waits=0;
+  BusyPolarity polarity=BusyPolarity::ActiveHigh;
   std::vector<size_t> busyWaitWriteCounts;
   void clear() { assert(!transaction); writes.clear(); waits=0; busyWaitWriteCounts.clear(); }
-  void begin(const EpdPins&, uint32_t, BusyPolarity, int8_t=-1, int8_t=-1) {}
+  void begin(const EpdPins&, uint32_t, BusyPolarity p, int8_t=-1, int8_t=-1) { polarity = p; }
+  BusyPolarity busyPolarity() const { return polarity; }
   void cmd(uint8_t c) { assert(!transaction); writes.push_back({c,{}}); }
   void data(uint8_t b) { data(&b,1); }
   void data(const uint8_t* p, uint16_t n) {

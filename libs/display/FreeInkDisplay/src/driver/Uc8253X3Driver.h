@@ -53,6 +53,8 @@ class Uc8253X3Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void powerOffBetweenFrames(EpdBus& bus) override;
+  bool panelPowered() const override { return _isScreenOn || _needsRecovery; }
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
@@ -101,6 +103,9 @@ private:
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
+  // Rails were dropped by powerOffBetweenFrames() with RAM intact: the next
+  // B/W refresh keeps its mode instead of taking the wake-transition Half.
+  bool _idlePowerOff = false;
   bool _redRamSynced = false;
   // A B/W paint reached the glass and was copied to DTM1. A gray rebase or
   // skipInitialResync() alone only establishes a software baseline.

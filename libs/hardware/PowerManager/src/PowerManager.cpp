@@ -109,7 +109,32 @@ void holdRailOff(int8_t pin, uint8_t offLevel) {
   digitalWrite(pin, offLevel);
   gpio_hold_en(g);
 }
+
+// Hold `pin` at `level` without letting a pad already held at that level dip:
+// set the mode and level while any old hold still freezes the pad, then let go
+// and hold again. The hold keeps the pad's active state, not its sleep state, so
+// esp_sleep_config_gpio_isolate() leaves it be.
+void holdAt(int8_t pin, uint8_t level) {
+  if (pin < 0) return;
+  const auto g = static_cast<gpio_num_t>(pin);
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, level);
+  gpio_hold_dis(g);
+  gpio_hold_en(g);
+}
 }  // namespace
+
+void PowerManager::holdPowerLatchesForSleep() {
+  for (const int8_t pin : {BoardConfig::ACTIVE.power.latch0, BoardConfig::ACTIVE.power.latch1}) {
+    if (pin < 0 || BoardConfig::latchConflictsWithBus(pin)) continue;
+    holdAt(pin, HIGH);
+  }
+}
+
+void PowerManager::parkSdBusForSleep() {
+  if (!BoardConfig::sdCsParkedInSleep()) return;
+  holdAt(BoardConfig::ACTIVE.sd.cs, HIGH);
+}
 
 void PowerManager::powerDownRailsForSleep() {
   const auto& b = BoardConfig::ACTIVE;
