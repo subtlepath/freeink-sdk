@@ -43,6 +43,15 @@ namespace recovery {
 // immediately (no reboot) in every other case.
 void checkBootCombo();
 
+// The same slot-only hatch with the board's own combo (InputManager button
+// indices; button2 = -1 for a single key). Held at reset, it selects OTA slot 0
+// and reboots; it never mounts the card, never reads or flashes any file and
+// never erases or writes an app partition (only otadata), whatever sits on the
+// card. Firmware that installs its own (signed) updates should use this, not
+// the SdUpdateOptions overload, which flashes an image found at its path
+// without asking anyone.
+void checkSlotCombo(int8_t button1, int8_t button2);
+
 struct SdUpdateOptions {
   // SD path checked for a firmware image while the combo is held.
   const char* path = "/update.bin";

@@ -179,10 +179,12 @@ bool switchBootPartition(const esp_partition_t* dest) {
   return true;
 }
 
-void checkBootCombo() {
-  if (!comboHeld(InputManager::BTN_BACK, InputManager::BTN_UP)) return;
+void checkSlotCombo(int8_t button1, int8_t button2) {
+  if (!comboHeld(button1, button2)) return;
   switchToSlot0AndReboot();
 }
+
+void checkBootCombo() { checkSlotCombo(InputManager::BTN_BACK, InputManager::BTN_UP); }
 
 void checkBootCombo(const SdUpdateOptions& options) {
   if (!comboHeld(options.button1, options.button2)) return;
