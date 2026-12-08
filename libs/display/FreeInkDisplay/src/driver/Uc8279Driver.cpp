@@ -8,6 +8,7 @@
 #include <new>
 
 #include "../lut/Uc8279X3Luts.h"
+#include "X3Window.h"
 
 namespace freeink {
 namespace {
@@ -137,6 +138,34 @@ void Uc8279Driver::begin(EpdBus& bus) {
 void Uc8279Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   displayStart(bus, fb, prev, mode, turnOff);
   displayFinish(bus, fb);
+}
+
+void Uc8279Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x,
+                                 uint16_t y, uint16_t w, uint16_t h, bool turnOff) {
+  const X3Window window{x, y, w, h};
+  if (!fb || !window.fits(_w, _h)) return;
+  if (!_displayedBwFrame || !_oldPlaneValid || _needsRecovery || _forceFullSyncNext ||
+      _inGrayscaleMode || _directGrayOnPanel || _lsbValid) {
+    display(bus, fb, prev, RefreshMode::Fast, turnOff);
+    return;
+  }
+
+  // V6.3.27's blocking regional DU path (0x42016f8c). The facade has
+  // already finished any previous refresh, so OLD holds the visible image.
+  window.enter(bus, _h);
+  window.write(bus, CMD_DTM2, fb, _wb);
+  bus.cmd(CMD_PARTIAL_OUT);
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(kUc8279X3_CdiLater);
+  loadBank(bus, kUc8279X3_BwDu);
+  window.enter(bus, _h);
+  if (!triggerGrayRefresh(bus, false, " 8279_window_DRF")) return;
+  bus.cmd(CMD_PARTIAL_OUT);
+
+  window.enter(bus, _h);
+  window.write(bus, CMD_DTM1, fb, _wb);
+  bus.cmd(CMD_PARTIAL_OUT);
+  if (turnOff) powerOffBetweenFrames(bus);
 }
 
 bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,

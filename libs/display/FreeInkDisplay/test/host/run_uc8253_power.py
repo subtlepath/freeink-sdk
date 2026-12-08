@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8253X3Driver.cpp", "Uc8253X3Driver.h", "PanelDriver.h"):
+    for name in ("Uc8253X3Driver.cpp", "Uc8253X3Driver.h", "PanelDriver.h", "X3Window.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8253X3Luts.h", root / "lut/Uc8253X3Luts.h")
     shutil.copy2(SOURCE / "lut/UltraChipDirectGrayLuts.h", root / "lut/UltraChipDirectGrayLuts.h")
@@ -46,7 +46,7 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
-  std::vector<uint8_t> oldAtRefresh, fullTransfer, window, cdiBytes, cdiAtRefresh, lut[5];
+  std::vector<uint8_t> oldAtRefresh, fullTransfer, oldTransfer, window, cdiBytes, cdiAtRefresh, lut[5];
   std::vector<unsigned> commands;
   unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
   unsigned resets=0, oldPlaneWrites=0, targetPaints=0;
@@ -56,6 +56,7 @@ public:
     command=c; commands.push_back(c);
     if(c == 4) ++powerOns;
     if(c == 0x13) fullTransfer.clear();
+    if(c == 0x10) oldTransfer.clear();
     if(c == 0x12) { ++refreshes; oldAtRefresh = oldPlane; cdiAtRefresh = cdiBytes; }
   }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) {
@@ -101,6 +102,7 @@ public:
     EpdBus& bus;
     void writeBytes(const uint8_t* p, size_t n) {
       if (bus.command == 0x13) bus.fullTransfer.insert(bus.fullTransfer.end(),p,p+n);
+      if (bus.command == 0x10) bus.oldTransfer.insert(bus.oldTransfer.end(),p,p+n);
     }
     void end() {}
   };
@@ -135,6 +137,20 @@ int main() {
  assert(bus.cdi == 0xA9);
  assert(bus.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
  assert(bus.powerOns == 1);
+ // Regional DU sends only these two bytes per row, in gate order, to each plane.
+ fb[12*99+37] = 0x12;
+ fb[12*99+38] = 0x34;
+ fb[13*99+37] = 0x56;
+ fb[13*99+38] = 0x78;
+ bus.commands.clear();
+ d.displayWindow(bus, fb.data(), nullptr, 296, 12, 16, 2, false);
+ const std::vector<unsigned> regional = {0x91,0x90,0x13,0x92,0x50,0x20,0x21,0x22,0x23,0x24,
+                                        0x91,0x90,0x12,0x100,0x92,0x50,0x91,0x90,0x10,0x92};
+ assert(bus.commands == regional);
+ assert(bus.window == (std::vector<uint8_t>{1,40,1,55,2,2,2,3,1}));
+ assert(bus.fullTransfer == (std::vector<uint8_t>{0x56,0x78,0x12,0x34}) && bus.oldTransfer == bus.fullTransfer);
+ assert(bus.lastBank == std::vector<uint8_t>(config.normal.vcom, config.normal.vcom + 42));
+ fb[12*99+37] = fb[12*99+38] = fb[13*99+37] = fb[13*99+38] = 0xAA;
  // A scheduled clean keeps the previous page until BUSY signals completion.
  const auto oldPage = fb;
  for (size_t i=0; i<fb.size(); ++i) fb[i] = uint8_t(i / 99 + 3 * i);

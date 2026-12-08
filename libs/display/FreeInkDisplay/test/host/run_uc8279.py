@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8279-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8279Driver.cpp", "Uc8279Driver.h", "PanelDriver.h"):
+    for name in ("Uc8279Driver.cpp", "Uc8279Driver.h", "PanelDriver.h", "X3Window.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279X3Luts.h", root / "lut/Uc8279X3Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
@@ -43,6 +43,7 @@ inline struct { unsigned short displayWidth=792, displayHeight=528; unsigned dis
 #include <cstddef>
 #include <vector>
 #include <cassert>
+#include <string>
 namespace freeink {
 enum class BusyPolarity { X3TwoPhase };
 class EpdBus {
@@ -50,6 +51,7 @@ class EpdBus {
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters, lastBwBank;
   std::vector<uint8_t> bwLut[5];
+  std::vector<uint8_t> window, oldTransfer, newTransfer;
   uint8_t cdi=0;
   std::vector<unsigned> commands;
   unsigned refreshes=0, resets=0, oldPlaneWrites=0;
@@ -59,10 +61,13 @@ public:
     commands.push_back(c);
     if(c==0x91) inWindow=true;
     if(c==0x92) inWindow=false;
+    if(c==0x10) oldTransfer.clear();
+    if(c==0x13) newTransfer.clear();
     if(c==0x12) { assert(inWindow == expectWindowAtRefresh); ++refreshes; }
   }
   void data(uint8_t b) { if(command == 0x50) cdi=b; }
   void data(const uint8_t* p, size_t n) {
+    if(command == 0x90) window.assign(p, p + n);
     if(command >= 0x20 && command <= 0x24 && n == 42) bwLut[command-0x20].assign(p,p+n);
     if(command == 0x20 && n == 42) lastBwBank.assign(p,p+n);
     if(n == 49) {
@@ -90,15 +95,29 @@ public:
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
   void reset(int) { ++resets; inWindow=false; }
-  bool waitBusy(const char*, bool = true) { return true; }
+  bool waitBusy(const char* tag, bool = true) {
+    if (tag == std::string(" 8279_window_DRF")) {
+      commands.push_back(0x100);
+      return completeRefresh;
+    }
+    return true;
+  }
   bool isBusy() const { return assertBusy; }
   bool waitRefreshComplete(const char*, bool busyAsserted) {
     assert(busyAsserted && inWindow == expectWindowAtRefresh);
     commands.push_back(0x100);
     return completeRefresh;
   }
-  struct Transaction { void writeBytes(const uint8_t*, size_t) {} void end() {} };
-  Transaction beginTxn() { return {}; }
+  struct Transaction {
+    EpdBus& bus;
+    void writeBytes(const uint8_t* data, size_t len) {
+      assert(bus.inWindow);
+      auto& dest = bus.command == 0x10 ? bus.oldTransfer : bus.newTransfer;
+      dest.insert(dest.end(), data, data + len);
+    }
+    void end() {}
+  };
+  Transaction beginTxn() { return {*this}; }
 };
 }
 ''')

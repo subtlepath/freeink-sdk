@@ -153,5 +153,25 @@ int main() {
     assert(driver.panelPowered());
   }
   bus.expectWindowAtRefresh = true;
+  // Stock's regional DU writes NEW, drives the window once, then commits OLD.
+  msb[12*99+37] = 0x12;
+  msb[12*99+38] = 0x34;
+  msb[13*99+37] = 0x56;
+  msb[13*99+38] = 0x78;
+  bus.commands.clear();
+  driver.displayWindow(bus, msb.data(), nullptr, 296, 12, 16, 2, false);
+  const std::vector<unsigned> regional = {0x91,0x90,0x13,0x92,0x50,0x20,0x21,0x22,0x23,0x24,
+                                         0x91,0x90,0x12,0x100,0x92,0x91,0x90,0x10,0x92};
+  assert(bus.commands == regional && !bus.inWindow && bus.cdi == 0xD7);
+  assert(bus.window == (std::vector<uint8_t>{1,40,1,55,2,2,2,3,1}));
+  assert(bus.newTransfer == (std::vector<uint8_t>{0x56,0x78,0x12,0x34}) && bus.oldTransfer == bus.newTransfer);
+  assert(bus.lastBwBank == std::vector<uint8_t>(kUc8279X3_BwDu[0]+1, kUc8279X3_BwDu[0]+43));
+  bus.completeRefresh = false;
+  driver.displayWindow(bus, bw.data(), nullptr, 296, 12, 16, 2, false);
+  assert(bus.oldTransfer != bus.newTransfer);
+  bus.completeRefresh = true;
+  const auto resets = bus.resets;
+  driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+  assert(bus.resets == resets + 1 && bus.oldPlane == bw && bus.newPlane == bw);
   std::cout << "PASS: UC8279 waveforms, window ordering, grayscale, wake and BUSY recovery\n";
 }

@@ -6,6 +6,7 @@
 
 #include "../lut/Uc8253X3Luts.h"
 #include "../lut/UltraChipDirectGrayLuts.h"
+#include "X3Window.h"
 
 namespace freeink {
 namespace {
@@ -325,6 +326,33 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   _forceFullSyncNext = false;
   _forcedConditionPassesNext = 0;
   _displayedBwFrame = true;
+}
+
+void Uc8253X3Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x,
+                                   uint16_t y, uint16_t w, uint16_t h, bool turnOff) {
+  const X3Window window{x, y, w, h};
+  if (!fb || !window.fits(_w, _h)) return;
+  if (!_displayedBwFrame || !_redRamSynced || _needsRecovery || _forceFullSyncNext ||
+      _inGrayscaleMode || _directGrayOnPanel || _grayState.lsbValid) {
+    display(bus, fb, prev, RefreshMode::Fast, turnOff);
+    return;
+  }
+
+  // V6.3.27's blocking regional DU path (0x42014352): load NEW in the
+  // rectangle, leave partial mode for DU setup, then re-enter it for DRF.
+  window.enter(bus, _h);
+  window.write(bus, CMD_DTM2, fb, _wb);
+  bus.cmd(CMD_PARTIAL_OUT);
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.normal);
+  window.enter(bus, _h);
+  if (!triggerRefresh(bus, false)) return;
+  bus.cmd(CMD_PARTIAL_OUT);
+  bus.cmdData2(CMD_VCOM_DATA_INTERVAL, 0xA9, 0x07);
+
+  window.enter(bus, _h);
+  window.write(bus, CMD_DTM1, fb, _wb);
+  bus.cmd(CMD_PARTIAL_OUT);
+  if (turnOff) powerOffBetweenFrames(bus);
 }
 
 void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
