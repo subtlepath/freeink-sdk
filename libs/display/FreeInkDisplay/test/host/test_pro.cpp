@@ -200,12 +200,29 @@ static void testStockClean(unsigned offset, bool reverse) {
   display.displayBufferStockClean();  // First paint takes the driver's existing clean.
   assert(lastRegister(bus, ssd ? 0x22 : 0xe5) == (ssd ? 0xd7 : 0x1e));
   draw(b);
-  display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+#if FREEINK_X4PRO_MONO_TEXT
+  // Classic and SSD1677 keep these same commands even for book pages.
+  const bool reading = ssd || BoardConfig::isX4Classic();
+  if (reading) {
+    display.displayReaderPage(false);
+  } else
+#endif
+  {
+    display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+  }
   display.waitRefreshComplete();
+  assert(lastRegister(bus, ssd ? 0x22 : 0xe5) == (ssd ? 0xfc : 0x5a));
   Bytes old = lastPlane(bus, oldCmd);
   bus.clear();
   draw(c);
-  display.displayBufferStockClean();
+#if FREEINK_X4PRO_MONO_TEXT
+  if (reading) {
+    display.displayReaderPage(true);
+  } else
+#endif
+  {
+    display.displayBufferStockClean();
+  }
   unsigned drives = 0;
   Bytes target;
   for (const auto& w : bus.writes) {
@@ -248,6 +265,119 @@ static void testStockClean(unsigned offset, bool reverse) {
   display.releaseBuffers();
   if constexpr (!ssd) free(driver._grayBase);
 }
+
+#if FREEINK_X4PRO_MONO_TEXT
+template <class Driver>
+static void testMonoReader() {
+  constexpr bool uc8179 = std::is_same_v<Driver, Uc8179Driver>;
+  // FNV-1a of all five register payloads in FreeInk 7f4a08f4, including padding.
+  constexpr uint32_t normal = uc8179 ? 0xc735ef33 : 0x85ab3235;
+  constexpr uint32_t first = uc8179 ? 0x57b8a24b : 0x2eda95f3;
+  constexpr uint32_t periodic = uc8179 ? 0x8545dc2a : 0x4e6f44f8;
+  constexpr uint32_t clean = uc8179 ? 0x1258c69b : 0x007b843d;
+  Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  auto& bus = display._bus;
+  auto draw = [&](uint8_t b) { std::memset(display.getFrameBuffer(), b, 48000); };
+  auto check = [](const Bytes& plane, uint8_t value) {
+    assert(plane.size() == 60000);
+    const auto start = plane.begin() + (uc8179 ? 0 : 12000);
+    assert(std::count(start, start + 48000, value) == 48000);
+  };
+  auto turn = [&](uint8_t page, uint32_t profile, uint8_t low, uint8_t high) {
+    bus.clear();
+    draw(page);
+    display.displayReaderPage(profile == clean);
+    assert(display._refreshPending == (profile != clean));
+    draw(~page);  // the next frame can be drawn before the BUSY wait
+    display.waitRefreshComplete();
+    uint32_t hash = 2166136261u;
+    unsigned drives = 0, rows = 0, lowPlanes = 0, highPlanes = 0;
+    uint8_t vcom = 0, cdi = 0;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x10) {
+        check(w.bytes, drives ? page : low);
+        ++lowPlanes;
+      }
+      if (w.command == 0x13) {
+        check(w.bytes, high);
+        ++highPlanes;
+      }
+      if (w.command == 0x82) vcom = w.bytes.at(0);
+      if (w.command == 0x50) cdi = w.bytes.at(0);
+      if (w.command >= 0x20 && w.command <= 0x24) {
+        assert(w.command == 0x20 + rows && w.bytes.size() == (uc8179 ? 42 : 49));
+        ++rows;
+        for (auto b : w.bytes) hash = (hash ^ b) * 16777619u;
+      }
+      if (w.command == 0x12) {
+        ++drives;
+        assert(lowPlanes == 1 && highPlanes == 1);
+        assert(rows == 5 && hash == profile);
+        assert(vcom == ((profile == first || profile == clean) ? 0x14 : 0x04));
+        assert(cdi == (uc8179 ? 0x29 : profile == clean ? 0x97 : 0xd7));
+      }
+    }
+    assert(drives == 1 && lowPlanes == 2 && highPlanes == 1 && vcom == 0x14);
+    check(lastPlane(bus, 0x10), page);
+    assert(driver._oldPlaneValid && !driver._readerRefresh);
+  };
+  draw(0xff);
+  display.displayReaderPage(true);  // missing baseline must use full recovery
+  assert(lastRegister(bus, 0xe5) == 0x1e);
+  turn(0x33, first, 0x33, 0x33);
+  turn(0x55, normal, 0x44, 0xdd);  // both holds and both color changes
+  turn(0x55, normal, 0, 0xff);
+  turn(0x55, normal, 0, 0xff);
+  turn(0x55, periodic, 0, 0x55);
+  turn(0x55, normal, 0, 0xff);
+  turn(0xa5, clean, 0xa5, 0xa5);
+  turn(0xa5, periodic, 0, 0xa5);
+  turn(0xa5, clean, 0xa5, 0xa5);  // every-page cleaning
+
+  bus.clear();
+  draw(0xa5);
+  display.displayBufferStockClean();  // manual clean on the same page
+  assert(lastPlane(bus, 0x20).size() == 42 && !driver._textAa.monoPage());
+  turn(0x33, first, 0x33, 0x33);
+  draw(0x33);
+  display.displayWindow(0, 0, 8, 8);
+  assert(!driver._textAa.monoPage());
+  turn(0x55, first, 0x55, 0x55);
+
+  bus.clear();
+  bus.refreshCompletes = false;
+  display.displayReaderPage(false);
+  display.waitRefreshComplete();
+  assert(bus.writes.back().command == 0x12 && !driver._oldPlaneValid && !driver._textAa.monoPage());
+  bus.refreshCompletes = true;
+  display.displayReaderPage(false);
+  display.waitRefreshComplete();
+  assert(!driver._monoRegisters && lastRegister(bus, 0xe5) == 0x1e);
+  turn(0xff, first, 0xff, 0xff);
+  display.displayReaderPage(false);
+  display.requestResync();
+  display.waitRefreshComplete();
+  bus.clear();
+  display.displayReaderPage(true);
+  assert(lastRegister(bus, 0xe5) == 0x1e);
+
+  // A persistent stroke gets reinforced by two periodic passes. When it
+  // disappears, its charge forces one more white drive on unchanged paper.
+  turn(0x7f, first, 0x7f, 0x7f);
+  for (int cycle = 0; cycle < 2; ++cycle) {
+    for (int n = 0; n < 3; ++n) turn(0x7f, normal, 0, 0xff);
+    turn(0x7f, periodic, 0, 0x7f);
+  }
+  turn(0xff, normal, 0x80, 0xff);
+  turn(0xff, normal, 0x80, 0xff);
+  turn(0xff, normal, 0, 0xff);
+  display.releaseBuffers();
+  free(driver._grayBase);
+}
+#endif
 
 template <class Driver>
 static void testAsyncFrame() {
@@ -1580,6 +1710,18 @@ static void testTextAaAllocationFailure() {
   d.setReaderRefresh(true);
   assert(!d._textAa.ready());
   assert(d.grayscaleCapabilities().base == GrayscaleBase::Separate);
+#if FREEINK_X4PRO_MONO_TEXT
+  if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) {
+    const auto page = frame(42);
+    d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    bus.clear();
+    d.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    assert(lastRegister(bus, 0xe5) == 0x5a);
+    bus.clear();
+    d.display(bus, page.data(), nullptr, RefreshMode::StockClean, false);
+    assert(lastPlane(bus, 0x20).size() == 42);
+  }
+#endif
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
@@ -1600,6 +1742,10 @@ int main(int argc, char** argv) {
     return 0;
   }
   testTextWaveforms();
+#if FREEINK_X4PRO_MONO_TEXT
+  testMonoReader<Uc8179Driver>();
+  testMonoReader<Uc8279X4Driver>();
+#endif
   testLegacyTextStrips<Uc8179Driver>();
   testLegacyTextStrips<Uc8279X4Driver>();
   testTextAaCharge();

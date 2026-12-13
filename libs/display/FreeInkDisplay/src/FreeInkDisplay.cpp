@@ -745,6 +745,15 @@ void FreeInkDisplay::displayBufferFastClean() {
   displayBufferImpl(HALF_REFRESH, /*turnOffScreen=*/false, CleanMode::Fast);
 }
 
+#if FREEINK_X4PRO_MONO_TEXT
+void FreeInkDisplay::displayReaderPage(bool clean) {
+  setReaderRefresh(true);
+  if (clean) displayBufferStockClean();
+  else displayBufferAsync(FAST_REFRESH);
+  setReaderRefresh(false);
+}
+#endif
+
 void FreeInkDisplay::displayBufferStockClean() {
 #if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
   if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic()) {

@@ -174,6 +174,11 @@ class FreeInkDisplay {
   // Use the X3 stock B/W GC sequence against the last displayed page.
   // X4 Pro and Classic use the matching or translated GC table. Other panels use fast clean.
   void displayBufferStockClean();
+#if FREEINK_X4PRO_MONO_TEXT
+  // One-bit book pages only. Ordinary turns use the async shadow contract,
+  // scheduled cleans block. Other panels keep their usual Fast / StockClean.
+  void displayReaderPage(bool clean);
+#endif
 
   // Non-blocking refresh: pushes the frame, starts the panel waveform, and
   // returns (~25 ms) while the panel refreshes on its own (~0.3-2 s). Poll

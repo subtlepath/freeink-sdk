@@ -123,6 +123,9 @@ PanelGeometry Uc8179Driver::geometry() const { return {_w, _h, _wb, _bufferSize}
 // fill, no CDI/VCOM here — those are (re)asserted per refresh. OTP waveforms
 // (PSR REG bit cleared at refresh), so no LUT upload.
 void Uc8179Driver::initController(EpdBus& bus) {
+#if FREEINK_X4PRO_MONO_TEXT
+  _monoRegisters = false;
+#endif
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
   bus.data(_cfg.psr1);
@@ -383,8 +386,60 @@ void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lh
   for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(row, wb);
 }
 
+#if FREEINK_X4PRO_MONO_TEXT
+// The reader submits a monochrome page. Drive the two text selectors in
+// one activation, then let displayFinish restore the B/W OLD plane.
+void Uc8179Driver::startMonoPage(EpdBus& bus, const uint8_t* fb, bool clean, bool turnOff) {
+  _monoRegisters = true;
+  const auto page = _textAa.composeMono(fb, clean);
+  const auto& lut = kMonoUc8179[static_cast<unsigned>(page)];
+  _oldPlaneValid = false;
+  _grayBaseValid = false;
+  _bwPlanesSynced = false;
+  bus.waitBusy("8179 text ready");
+  streamPlane(bus, CMD_DTM1, _textAa.low());
+  streamPlane(bus, CMD_DTM2, _textAa.high());
+  bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, 0x48);
+  bus.cmd(CMD_PFS);
+  bus.data(0x00);
+  bus.cmd(CMD_GATE_SCAN);
+  bus.data(_cfg.gateScan);
+  bus.cmd(CMD_PLL_CONTROL);
+  bus.data(PLL_50_HZ);
+  for (unsigned i = 0; i < 5; ++i) bus.cmdData(0x20 + i, lut[i], sizeof(lut[i]));
+  bus.cmdData2(CMD_VCOM_DATA_INTERVAL, _cfg.cdiActive, CDI_INTERVAL);
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy("8179 text power");
+    _isScreenOn = true;
+  }
+  bus.cmd(0x82);  // VCOM_DC
+  bus.data(_textAa.monoVcom());
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  _textAa.finishMono();  // update charge while BUSY
+  _pendingRefresh = true;
+  _pendingPartial = false;
+  _pendingTurnOff = turnOff;
+}
+#endif
+
 bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
+#if FREEINK_X4PRO_MONO_TEXT
+  if (_monoRegisters) {
+    // A timed-out drive left the text PLL and VCOM in effect. Reset before
+    // the recovery GC, without writing registers while BUSY might be stuck.
+    bus.reset(50);
+    initController(bus);
+  }
+  if (_readerRefresh && BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro &&
+      (mode == RefreshMode::Fast || mode == RefreshMode::StockClean) &&
+      _textAa.ready() && !_textAa.active() && !_textAa.onPanel() && _oldPlaneValid &&
+      !_needFullClear && !_redriveAfterGray && !_directGrayOnPanel && !_directGrayConfigured) {
+    startMonoPage(bus, fb, mode == RefreshMode::StockClean, turnOff);
+    return true;
+  }
+#endif
 #if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
   if (mode == RefreshMode::StockClean && _textAa.onPanel()) mode = RefreshMode::Half;
 #endif
@@ -528,7 +583,24 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     return;
   }
 
-  bus.waitRefreshComplete(" 8179_DRF");
+  [[maybe_unused]] const bool completed = bus.waitRefreshComplete(" 8179_DRF");
+#if FREEINK_X4PRO_MONO_TEXT
+  if (_monoRegisters) {
+    if (!completed) {
+      requestResync(0);
+      return;
+    }
+    _monoRegisters = false;
+    if (_textAa.monoVcom() != 0x14) {
+      bus.cmd(0x82);
+      bus.data(0x14);
+    }
+    bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, _cfg.psr1);
+    bus.cmd(CMD_PFS);
+    bus.data(_cfg.pfs);
+    if (!_textAa.monoPage()) return;  // requestResync() during BUSY owns the next full clear
+  }
+#endif
   if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);  // PTOUT closes the partial window
   // Restore the idle CDI (border) after the refresh, as the OEM does.
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
@@ -540,7 +612,11 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   // that makes fast page turns clean.
   streamPlane(bus, CMD_DTM1, fb);
   _oldPlaneValid = true;
+#if FREEINK_X4PRO_MONO_TEXT
+  _bwPlanesSynced = !_textAa.monoPage();  // DTM2 can contain hold selectors.
+#else
   _bwPlanesSynced = true;
+#endif
   _needFullClear = false;
 
   if (_pendingTurnOff) {

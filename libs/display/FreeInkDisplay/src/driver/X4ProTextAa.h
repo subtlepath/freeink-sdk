@@ -47,6 +47,10 @@ public:
   // begin() and stage() keep it; beginWindow() changes it before its upload.
   const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
+#if FREEINK_X4PRO_MONO_TEXT
+    _monoPage = MonoPage::None;
+    _normalPages = 0;
+#endif
     _active = _onPanel = _history = _chargeValid = false;
     _window = {};
     _median = 0;
@@ -54,6 +58,9 @@ public:
     _failed = false;
   }
   void begin(const uint8_t *bw) {
+#if FREEINK_X4PRO_MONO_TEXT
+    if (monoPage()) invalidate();
+#endif
     _window = {};
     _active = ready() && bw;
     _rows[0] = _rows[1] = 0;
@@ -117,6 +124,54 @@ public:
     for (uint32_t i = 0; i < _size; ++i) output[i] = low()[i] & ~high()[i];
   }
 
+#if FREEINK_X4PRO_MONO_TEXT
+  // Stock 26120701, specialized for a 1-bit destination. The saved base
+  // suffices for both color masks, so the AA workspace need not grow.
+  enum class MonoPage : uint8_t { Normal, First, Periodic, Clean, None };
+  bool monoPage() const { return _monoPage != MonoPage::None; }
+  MonoPage composeMono(const uint8_t* bw, bool clean) {
+    MonoPage page = MonoPage::Normal;
+    if (!monoPage()) {
+      invalidate();
+      page = MonoPage::First;
+    } else if (_monoPage == MonoPage::Clean || _normalPages >= 3) {
+      page = MonoPage::Periodic;
+    }
+    if (clean) page = MonoPage::Clean;
+    auto* lo = _storage + _size;
+    auto* hi = _storage + 2 * _size;
+    const auto* hot = _storage + 12 * _size;
+    for (uint32_t i = 0; i < _size; ++i) {
+      // (high,low) = 00 black, 11 white, 10 hold. Periodic gives held
+      // paper a short white pulse and redraws all black. Clean holds nothing.
+      const uint8_t white = bw[i];
+      uint8_t hold = 0;
+      if (page == MonoPage::Normal) {
+        hold = (white & _storage[i] & ~hot[i]) | ~(white | _storage[i]);
+      } else if (page == MonoPage::Periodic) {
+        hold = white & _storage[i];
+      }
+      lo[i] = white & ~hold;
+      hi[i] = white | hold;
+      _storage[i] = white;
+    }
+    _normalPages = page == MonoPage::Normal ? _normalPages + 1 : 0;
+    _monoPage = page;
+    return page;
+  }
+  void finishMono() {
+    // First phase of each group in the stock charge model. Clean balances
+    // both solid colors. The two other codes never occur during a clean.
+    const int dose = _monoPage == MonoPage::Clean ? 0 : 6;
+    finish(dose, 0, 0, -dose);
+    _onPanel = false;  // the B/W driver owns the differential baseline
+  }
+  uint8_t monoVcom() const {
+    // Stock defaults on a panel without a measured VCOM.
+    return _monoPage == MonoPage::First || _monoPage == MonoPage::Clean ? 0x14 : 0x04;
+  }
+#endif
+
   bool compose() {
     if (_window.endRow != 0) return _active;
     if (!_active || _failed || _rows[0] != _h || _rows[1] != _h)
@@ -153,6 +208,12 @@ public:
     };
     for (uint32_t i = 0; i < _size; ++i) {
       const auto lo = low()[i], hi = high()[i];
+#if FREEINK_X4PRO_MONO_TEXT
+      if (monoPage()) {
+        // The selectors cannot distinguish held black from held white.
+        ink[i] = ~_storage[i];
+      } else
+#endif
       if (_window.endRow == 0) {
         ink[i] = ~hi;
         // The B/W baseline treats gray as white, while ink includes gray.
@@ -217,6 +278,10 @@ public:
   }
 
 private:
+#if FREEINK_X4PRO_MONO_TEXT
+  MonoPage _monoPage = MonoPage::None;
+  uint8_t _normalPages = 0;
+#endif
  struct Window {
    uint16_t firstRow = 0, endRow = 0;
    uint16_t firstByte = 0, lastByte = 0;

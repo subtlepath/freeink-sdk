@@ -258,6 +258,9 @@ PanelGeometry Uc8279X4Driver::geometry() const { return {_w, _h, _wb, _bufferSiz
 // Vendor runtime init: PSR, TRES (800x600), GSST (4x0), PFS, PLL, gate scan.
 // PWR/VDCS/BTST stay panel-programmed (OTP/MTP) and are not written here.
 void Uc8279X4Driver::initController(EpdBus& bus) {
+#if FREEINK_X4PRO_MONO_TEXT
+  _monoRegisters = false;
+#endif
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
   bus.data(_cfg.psr1);
@@ -403,7 +406,60 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
   _isScreenOn = true;
 }
 
+#if FREEINK_X4PRO_MONO_TEXT
+// The reader submits a monochrome page. Drive the two text selectors in
+// one activation, then let displayFinish restore the B/W OLD plane.
+void Uc8279X4Driver::startMonoPage(EpdBus& bus, const uint8_t* fb, bool clean, bool turnOff) {
+  _monoRegisters = true;
+  const auto page = _textAa.composeMono(fb, clean);
+  const auto& lut = kMonoUc8279[static_cast<unsigned>(page)];
+  _oldPlaneValid = false;
+  _grayBaseValid = false;
+  bus.waitBusy("8279 text ready");
+  bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, 0x48);
+  bus.cmd(CMD_PFS);
+  bus.data(0x00);
+  bus.cmd(CMD_GATE_SCAN);
+  bus.data(_cfg.gateScan);
+  bus.cmd(CMD_PLL);
+  bus.data(0x09);
+  const uint8_t zero[3] = {};
+  bus.cmdData(0x2A, zero, sizeof(zero));
+  for (unsigned i = 0; i < 5; ++i) bus.cmdData(0x20 + i, lut[i], sizeof(lut[i]));
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(clean ? _cfg.cdiBwFull : _cfg.cdiBwFast);
+  streamPlane(bus, CMD_DTM1, _textAa.low());
+  bus.cmd(0x11);  // DATA_STOP
+  streamPlane(bus, CMD_DTM2, _textAa.high());
+  bus.cmd(0x11);
+  powerOnIfNeeded(bus, "8279 text power");
+  bus.cmd(0x82);  // VCOM_DC
+  bus.data(_textAa.monoVcom());
+  bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, 0x48);  // PON reloads the MTP settings
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  _textAa.finishMono();  // update charge while BUSY
+  _pendingRefresh = true;
+  _pendingPartial = false;
+  _pendingTurnOff = turnOff;
+}
+#endif
+
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+#if FREEINK_X4PRO_MONO_TEXT
+  if (_monoRegisters) {
+    // A timed-out drive left the text PLL and VCOM in effect. Reset before
+    // the recovery GC, without writing registers while BUSY might be stuck.
+    bus.reset(50);
+    initController(bus);
+  }
+  if (_readerRefresh && BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro &&
+      (mode == RefreshMode::Fast || mode == RefreshMode::StockClean) &&
+      _textAa.ready() && !_textAa.active() && !_textAa.onPanel() && _oldPlaneValid &&
+      !_needFullClear && !_redriveAfterGray && !_directGrayOnPanel && !_winActive) {
+    startMonoPage(bus, fb, mode == RefreshMode::StockClean, turnOff);
+    return true;
+  }
+#endif
 #if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
   if (mode == RefreshMode::StockClean && _textAa.onPanel()) mode = RefreshMode::Half;
 #endif
@@ -577,7 +633,26 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   if (!_pendingRefresh) return;
   _pendingRefresh = false;
 
-  bus.waitRefreshComplete(" 8279x4_DRF");
+  [[maybe_unused]] const bool completed = bus.waitRefreshComplete(" 8279x4_DRF");
+#if FREEINK_X4PRO_MONO_TEXT
+  if (_monoRegisters) {
+    if (!completed) {
+      requestResync(0);
+      return;
+    }
+    _monoRegisters = false;
+    if (_textAa.monoVcom() != 0x14) {
+      bus.cmd(0x82);
+      bus.data(0x14);
+    }
+    bus.cmdData2(CMD_PANEL_SETTING, _cfg.psr0, _cfg.psr1);
+    bus.cmd(CMD_PFS);
+    bus.data(_cfg.pfs);
+    bus.cmd(CMD_PLL);
+    bus.data(_cfg.pll);
+    if (!_textAa.monoPage()) return;  // requestResync() during BUSY owns the next full clear
+  }
+#endif
   if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);
 
   // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial

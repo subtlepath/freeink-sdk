@@ -129,6 +129,10 @@ class Uc8279X4Driver : public PanelDriver {
   void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
 
  private:
+#if FREEINK_X4PRO_MONO_TEXT
+  bool _monoRegisters = false;  // retained across a BUSY timeout until reset
+  void startMonoPage(EpdBus& bus, const uint8_t* fb, bool clean, bool turnOff);
+#endif
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
   // The one-pass text voltage block (ids 0x02/0x03) is in the controller.

@@ -111,6 +111,10 @@ class Uc8179Driver : public PanelDriver {
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
 
  private:
+#if FREEINK_X4PRO_MONO_TEXT
+  bool _monoRegisters = false;  // retained across a BUSY timeout until reset
+  void startMonoPage(EpdBus& bus, const uint8_t* fb, bool clean, bool turnOff);
+#endif
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
   void initController(EpdBus& bus);
