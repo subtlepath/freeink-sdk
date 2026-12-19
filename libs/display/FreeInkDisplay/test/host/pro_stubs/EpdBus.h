@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <cassert>
 #include <cstdint>
 #include <vector>
@@ -56,7 +57,12 @@ class EpdBus {
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void cmdData(uint8_t c, const uint8_t* p, uint16_t n) { cmd(c); data(p,n); }
   void reset(uint16_t=0) {}
-  void waitBusy(const char* =nullptr) { assert(!transaction); ++waits; busyWaitWriteCounts.push_back(writes.size()); }
+  // A wait whose tag is failBusyTag times out (returns false), as a drive that never finishes does.
+  const char* failBusyTag = nullptr;
+  bool waitBusy(const char* tag=nullptr) {
+    assert(!transaction); ++waits; busyWaitWriteCounts.push_back(writes.size());
+    return !(tag && failBusyTag && std::strcmp(tag, failBusyTag) == 0);
+  }
   bool refreshCompletes = true;
   bool waitRefreshComplete(const char* =nullptr) { assert(!transaction); ++waits; return refreshCompletes; }
   bool isBusy() const { return false; }

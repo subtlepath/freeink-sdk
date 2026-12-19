@@ -127,6 +127,8 @@ class Uc8279X4Driver : public PanelDriver {
   // absolute AA path self-cleans per page). The pure-B/W menu keeps its Half
   // scrub because it arrives through display()/displayStart, not this entry.
   void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
+  bool supportsMonochromeReinforcement() const override;
+  bool displayMonochromeReinforcement(EpdBus& bus, const uint8_t* fb) override;
 
  private:
 #if FREEINK_X4PRO_MONO_TEXT
@@ -154,7 +156,7 @@ class Uc8279X4Driver : public PanelDriver {
   // the UC8279_aa_prebw_mid settle waveform drives that transition without an OTP
   // GC flash. Ported from the UC8179 sibling; the base is restored to DTM1 after.
   void transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff);
-  void runGrayscalePrecondition(EpdBus& bus);
+  bool runGrayscalePrecondition(EpdBus& bus, bool monochrome = false);
 
   const Uc8279X4Config& _cfg;
 

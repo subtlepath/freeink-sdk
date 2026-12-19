@@ -133,6 +133,15 @@ class FreeInkDisplay {
   // follows. X3 uses the OEM differential base waveform; other panels display
   // normally with `fallback` mode. See PanelDriver::displayGrayscaleBase.
   void displayGrayscaleBase(RefreshMode fallback = HALF_REFRESH, bool turnOffScreen = false);
+  // The framebuffer as a one-bit page turn driven with the panel's stock B/W
+  // settle waveform against the page already shown: changed pixels take their
+  // transition and unchanged ones a short push toward their own colour, with no
+  // flash. Called again on the same page it reinforces it. False, with nothing
+  // drawn, where the panel has no such pass or holds no valid previous page:
+  // the caller then paints with displayBuffer(). X4, X4 Pro and X4 Classic on a
+  // UC8279 whose LUT version is 0x68; on the X3 use displayGrayscaleBase(FAST_REFRESH).
+  bool displayMonochromeReinforcement();
+  bool supportsMonochromeReinforcement() const;
   // Starts a mode-bound pass. Absolute uploads must cover both complete planes
   // (full buffers or consecutive strips per plane) before displayGrayBuffer().
   // False means the requested mode is unavailable; no base was painted.

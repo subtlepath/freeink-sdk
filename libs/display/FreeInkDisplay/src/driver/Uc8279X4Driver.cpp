@@ -988,6 +988,42 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   _directGrayPass = false;
 }
 
+// The settle table this pass loads is the one LUT version 0x68 carries: the
+// boards and the variant YACP's Magic Flash drives with it.
+bool Uc8279X4Driver::supportsMonochromeReinforcement() const {
+  const auto board = BoardConfig::ACTIVE.board;
+  return (board == BoardConfig::Board::XteinkX4 || board == BoardConfig::Board::XteinkX4Pro ||
+          BoardConfig::isX4Classic()) &&
+         BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279 &&
+         BoardConfig::ACTIVE.displayControllerVariant == 0x68;
+}
+
+// Based on YACP's MIT-licensed 003-uc8279-pro-monochrome-reinforcement.patch.
+// The new page goes to DTM2 and the settle waveform drives it against the page
+// in DTM1, which then takes the new page too. A drive that does not finish
+// leaves the previous plane untrusted, so the next paint recovers in full.
+bool Uc8279X4Driver::displayMonochromeReinforcement(EpdBus& bus, const uint8_t* fb) {
+  if (!fb || !supportsMonochromeReinforcement() || !_oldPlaneValid || _needFullClear || _redriveAfterGray ||
+      _directGrayOnPanel || _absoluteGrayPlanes) {
+    return false;
+  }
+  if (!bus.waitBusy(" 8279_magic_ready")) return false;
+  // PON can reload MTP registers. Settle-table configuration must follow it.
+  powerOnIfNeeded(bus, " 8279_magic_PON");
+  streamPlane(bus, CMD_DTM2, fb);
+  if (!runGrayscalePrecondition(bus, true)) {
+    _oldPlaneValid = false;
+    _needFullClear = true;
+    return false;
+  }
+  streamPlane(bus, CMD_DTM1, fb);
+  _textAa.invalidate();
+  _grayBaseValid = false;
+  _absoluteInput = false;
+  _absoluteGrayPlanes = false;
+  return true;
+}
+
 void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
   if (!fb) return;
   // Match the UC8179 sibling: an explicit Full/Half clean, or a
@@ -1034,8 +1070,8 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 // PSR(REG=1) -> PFS -> gate scan -> CDI 0xD7 -> CCSET -> TSSET(fast) -> upload
 // the 5 settle LUTs -> PON -> DRF -> PTOUT. Requires a valid previous page in
 // DTM1 and the new base in DTM2.
-void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
-  if (!_oldPlaneValid || !_grayRefreshedOnce) return;
+bool Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus, bool monochrome) {
+  if (!_oldPlaneValid || (!monochrome && !_grayRefreshedOnce)) return false;
   bus.waitBusy(" 8279x4_gray_pre_ready");
 
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
@@ -1073,8 +1109,10 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
 
   powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" 8279x4_gray_pre_DRF");
-  bus.cmd(CMD_PARTIAL_OUT);
+  const bool complete = bus.waitBusy(" 8279x4_gray_pre_DRF");
+  // (a monochrome pass that timed out is left to the full recovery it asks for)
+  if (complete || !monochrome) bus.cmd(CMD_PARTIAL_OUT);
+  return complete;
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {

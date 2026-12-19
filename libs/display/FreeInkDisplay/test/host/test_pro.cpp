@@ -1725,6 +1725,105 @@ static void testTextAaAllocationFailure() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+// A book page as YACP's Magic Flash draws it on a UC8279 with LUT 0x68: the new
+// page in DTM2, the five settle tables, one activation against the page in
+// DTM1, then DTM1 brought up to date. The same page again reinforces it.
+static void testMonochromeReinforcement() {
+  const auto board = BoardConfig::ACTIVE.board;
+  const auto controller = BoardConfig::ACTIVE.displayController;
+  const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
+  BoardConfig::ACTIVE.displayController = BoardConfig::DisplayController::UC8279;
+  BoardConfig::ACTIVE.displayControllerVariant = 0x68;
+  for (auto b : {BoardConfig::Board::XteinkX4, BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
+    BoardConfig::ACTIVE.board = b;
+    Uc8279X4Driver driver;
+    FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+    display._driver = &driver;
+    display.begin();
+    auto& bus = display._bus;
+    const auto first = frame(11), second = frame(83);
+    auto draw = [&](const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); };
+    auto shows = [](const Bytes& wire, const Bytes& page) {
+      if (wire.size() != 60000) return false;
+      return std::memcmp(&wire[120 * 100], page.data(), page.size()) == 0;
+    };
+    auto drives = [&]() { return std::count_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; }); };
+    assert(display.supportsMonochromeReinforcement());
+
+    // Nothing on the glass yet: no pass, and nothing sent.
+    draw(first);
+    bus.clear();
+    assert(!display.displayMonochromeReinforcement() && bus.writes.empty());
+    display.displayBuffer(FreeInkDisplay::FULL_REFRESH);
+    assert(driver._oldPlaneValid && !driver._needFullClear);
+
+    // A page turn, then the same page twice more.
+    draw(second);
+    for (int pass = 0; pass < 3; ++pass) {
+      bus.clear();
+      assert(display.displayMonochromeReinforcement());
+      assert(drives() == 1);
+      bool sent = false, driven = false, synced = false;
+      unsigned tables = 0;
+      for (const auto& w : bus.writes) {
+        if (w.command == 0x13) {
+          assert(!driven && shows(w.bytes, second));
+          sent = true;
+        } else if (w.command >= 0x20 && w.command <= 0x24) {
+          assert(sent && !driven && w.bytes.size() == 42 && w.command == 0x20 + tables);
+          ++tables;
+        } else if (w.command == 0x12) {
+          assert(sent && tables == 5);
+          driven = true;
+        } else if (w.command == 0x10) {
+          assert(driven && shows(w.bytes, second));  // the previous page stays until the drive ends
+          synced = true;
+        }
+      }
+      assert(synced && bus.writes.back().command == 0x10);
+      assert(lastRegister(bus, 0x50) == 0xd7 && lastRegister(bus, 0xe5) == 0x5a && (lastRegister(bus, 0) & 0x20));
+      assert(driver._oldPlaneValid && !driver._needFullClear && !driver._textAa.monoPage());
+    }
+
+    // The ordinary turn that follows is a differential one against the page the pass left.
+    draw(first);
+    bus.clear();
+    display.displayBufferAsync(FreeInkDisplay::FAST_REFRESH);
+    display.waitRefreshComplete();
+    assert(drives() == 1 && lastRegister(bus, 0xe5) == 0x5a && !(lastRegister(bus, 0) & 0x20));
+
+    // A drive that never finishes: the pass fails and the next paint recovers in full.
+    draw(second);
+    bus.clear();
+    bus.failBusyTag = " 8279x4_gray_pre_DRF";
+    assert(!display.displayMonochromeReinforcement());
+    assert(drives() == 1 && !driver._oldPlaneValid && driver._needFullClear);
+    bus.failBusyTag = nullptr;
+    bus.clear();
+    assert(!display.displayMonochromeReinforcement() && bus.writes.empty());
+    display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+    assert(lastRegister(bus, 0xe5) == 0x1e && driver._oldPlaneValid);
+    assert(display.displayMonochromeReinforcement());
+
+    // Other LUT versions have no such pass.
+    for (uint8_t other : {0x02, 0x03, 0x67, 0x69}) {
+      BoardConfig::ACTIVE.displayControllerVariant = other;
+      bus.clear();
+      assert(!display.supportsMonochromeReinforcement() && !display.displayMonochromeReinforcement() && bus.writes.empty());
+    }
+    BoardConfig::ACTIVE.displayControllerVariant = 0x68;
+    display.releaseBuffers();
+    free(driver._grayBase);
+  }
+  BoardConfig::ACTIVE.board = board;
+  BoardConfig::ACTIVE.displayController = controller;
+  BoardConfig::ACTIVE.displayControllerVariant = variant;
+  // The other X4-family drivers have none.
+  Uc8179Driver uc8179;
+  Ssd1677Driver ssd;
+  assert(!uc8179.supportsMonochromeReinforcement() && !ssd.supportsMonochromeReinforcement());
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "onepage") == 0) {
     testOnePage();
@@ -1746,6 +1845,7 @@ int main(int argc, char** argv) {
   testMonoReader<Uc8179Driver>();
   testMonoReader<Uc8279X4Driver>();
 #endif
+  testMonochromeReinforcement();
   testLegacyTextStrips<Uc8179Driver>();
   testLegacyTextStrips<Uc8279X4Driver>();
   testTextAaCharge();

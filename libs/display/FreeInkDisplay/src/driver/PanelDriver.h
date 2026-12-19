@@ -70,6 +70,12 @@ class PanelDriver {
     display(bus, fb, prev, RefreshMode::Fast, turnOff);
   }
 
+  // A one-bit page turn (or, on the page already shown, its reinforcement) with
+  // the panel's stock B/W settle waveform. False without drawing when the panel
+  // has none or its previous-image plane cannot be trusted.
+  virtual bool supportsMonochromeReinforcement() const { return false; }
+  virtual bool displayMonochromeReinforcement(EpdBus&, const uint8_t*) { return false; }
+
   // True when displayStart() defers (returns true) rather than completing
   // inline. Lets the facade skip async scaffolding (shadow setup) on blocking
   // drivers without a trial call, and lets hosts size overlap buffers up

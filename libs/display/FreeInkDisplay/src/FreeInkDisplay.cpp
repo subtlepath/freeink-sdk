@@ -1148,6 +1148,21 @@ void FreeInkDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScre
   _driver->beginGrayscale(_bus, frameBuffer, GrayscaleMode::Overlay, toInternal(fallback), turnOffScreen);
 }
 
+bool FreeInkDisplay::supportsMonochromeReinforcement() const {
+  return _driver && _driver->supportsMonochromeReinforcement();
+}
+
+bool FreeInkDisplay::displayMonochromeReinforcement() {
+  cancelGrayscalePass();
+  if (!_driver || _inverted || _inversionDirty) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  if (!_driver->displayMonochromeReinforcement(_bus, frameBuffer)) return false;
+  _grayPassFailed = false;
+  _shadowValid = false;
+  return true;
+}
+
 bool FreeInkDisplay::supportsDeferredGrayscaleBase() const {
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   return !_inverted && !_inversionDirty && _driver && _driver->supportsDeferredGrayscaleBase();
